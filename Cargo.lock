@@ -961,14 +961,14 @@ dependencies = [
 
 [[package]]
 name = "coshell-ai-provider"
-version = "0.1.1"
+version = "0.1.2"
 dependencies = [
  "coshell-platform",
 ]
 
 [[package]]
 name = "coshell-backup"
-version = "0.1.1"
+version = "0.1.2"
 dependencies = [
  "argon2 0.5.3",
  "chacha20poly1305",
@@ -983,7 +983,7 @@ dependencies = [
 
 [[package]]
 name = "coshell-cli"
-version = "0.1.1"
+version = "0.1.2"
 dependencies = [
  "clap",
  "coshell-core",
@@ -992,7 +992,7 @@ dependencies = [
 
 [[package]]
 name = "coshell-core"
-version = "0.1.1"
+version = "0.1.2"
 dependencies = [
  "chacha20poly1305",
  "chrono",
@@ -1020,7 +1020,7 @@ dependencies = [
 
 [[package]]
 name = "coshell-desktop"
-version = "0.1.1"
+version = "0.1.2"
 dependencies = [
  "coshell-core",
  "coshell-platform",
@@ -1032,7 +1032,7 @@ dependencies = [
 
 [[package]]
 name = "coshell-drivers"
-version = "0.1.1"
+version = "0.1.2"
 dependencies = [
  "coshell-platform",
  "coshell-sql",
@@ -1045,14 +1045,14 @@ dependencies = [
 
 [[package]]
 name = "coshell-formats"
-version = "0.1.1"
+version = "0.1.2"
 dependencies = [
  "coshell-types",
 ]
 
 [[package]]
 name = "coshell-mcp"
-version = "0.1.1"
+version = "0.1.2"
 dependencies = [
  "coshell-core",
  "serde_json",
@@ -1061,7 +1061,7 @@ dependencies = [
 
 [[package]]
 name = "coshell-platform"
-version = "0.1.1"
+version = "0.1.2"
 dependencies = [
  "getrandom 0.2.17",
  "keyring",
@@ -1074,7 +1074,7 @@ dependencies = [
 
 [[package]]
 name = "coshell-plugin-runtime"
-version = "0.1.1"
+version = "0.1.2"
 dependencies = [
  "coshell-platform",
  "coshell-types",
@@ -1082,7 +1082,7 @@ dependencies = [
 
 [[package]]
 name = "coshell-rdp"
-version = "0.1.1"
+version = "0.1.2"
 dependencies = [
  "ironrdp",
  "ironrdp-acceptor",
@@ -1100,21 +1100,21 @@ dependencies = [
 
 [[package]]
 name = "coshell-shell"
-version = "0.1.1"
+version = "0.1.2"
 dependencies = [
  "sha2 0.10.9",
 ]
 
 [[package]]
 name = "coshell-sql"
-version = "0.1.1"
+version = "0.1.2"
 dependencies = [
  "coshell-types",
 ]
 
 [[package]]
 name = "coshell-storage"
-version = "0.1.1"
+version = "0.1.2"
 dependencies = [
  "chrono",
  "idna",
@@ -1123,7 +1123,7 @@ dependencies = [
 
 [[package]]
 name = "coshell-types"
-version = "0.1.1"
+version = "0.1.2"
 dependencies = [
  "serde",
  "serde_json",
@@ -1131,7 +1131,7 @@ dependencies = [
 
 [[package]]
 name = "coshell-web"
-version = "0.1.1"
+version = "0.1.2"
 dependencies = [
  "axum",
  "coshell-core",

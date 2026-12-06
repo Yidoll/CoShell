@@ -1,6 +1,6 @@
 //! Connection metadata only. Session admission, deletion and secrets remain gated.
 use crate::feature_flags::{Feature, FeatureFlags};
-use coshell_storage::{ConnectionRecord, GroupRecord, Repository};
+use coshell_storage::{ConnectionRecord, GroupRecord, RdpRecord, Repository};
 use coshell_types::{ErrorEnvelope, OperationOutcome};
 use rusqlite::{params, OptionalExtension, TransactionBehavior};
 use std::sync::Mutex;
@@ -40,6 +40,30 @@ impl ConnectionService {
         self.flags
             .run_if_enabled(Feature::Connections, None, || Ok(()))
     }
+    pub(crate) fn rdp_list(&self) -> Result<Vec<RdpRecord>, String> {
+        self.with_rdp_repository(|repository| repository.list_rdp())
+    }
+
+    pub(crate) fn rdp_get(&self, id: &str) -> Result<Option<RdpRecord>, String> {
+        self.with_rdp_repository(|repository| repository.get_rdp(id))
+    }
+
+    pub(crate) fn rdp_save(&self, record: &RdpRecord) -> Result<(), String> {
+        self.with_rdp_repository(|repository| repository.save_rdp(record))
+    }
+
+    pub(crate) fn rdp_delete(&self, id: &str) -> Result<bool, String> {
+        self.with_rdp_repository(|repository| repository.delete_rdp(id))
+    }
+
+    fn with_rdp_repository<T>(
+        &self,
+        run: impl FnOnce(&mut Repository<'_>) -> rusqlite::Result<T>,
+    ) -> Result<T, String> {
+        let mut db = self.db.lock().map_err(|_| "RDP_STORAGE_FAILED")?;
+        run(&mut Repository::new(&mut db)).map_err(|_| "RDP_STORAGE_FAILED".into())
+    }
+
     pub fn save(&self, record: &ConnectionRecord) -> Result<(), ErrorEnvelope> {
         self.check()?;
         if record.id.is_empty()

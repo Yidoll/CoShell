@@ -19,6 +19,9 @@ const backend = vi.hoisted(() => ({
   sshKeySaved: vi.fn(), sshKeySave: vi.fn(), sshKeyDelete: vi.fn(), sshKeyOperationStatus: vi.fn(),
   remoteRealpath:vi.fn(),remoteList:vi.fn(),remoteStat:vi.fn(),remoteRead:vi.fn(),remotePrepare:vi.fn(),remoteConfirm:vi.fn(),remoteCommit:vi.fn(),remoteCancel:vi.fn(),
   savedCommandList:vi.fn(),savedCommandSave:vi.fn(),savedCommandDelete:vi.fn(),sessionRunSaved:vi.fn(),
+  rdpSupported: vi.fn(), rdpList: vi.fn(), rdpSave: vi.fn(), rdpDelete: vi.fn(), rdpLaunch: vi.fn(),
+  rdpMode: vi.fn(), rdpConnect: vi.fn(), rdpConfirm: vi.fn(), rdpLogin: vi.fn(), rdpDisconnect: vi.fn(),
+  rdpRemoveCredentials: vi.fn(), rdpInput: vi.fn(), rdpRefresh: vi.fn(),
 }));
 vi.mock("@/lib/backend/api", () => backend);
 
@@ -32,6 +35,9 @@ describe("连接管理", () => {
     terminalWrite.mockReset();
     backend.connectionList.mockResolvedValue([profile]);
     backend.groupList.mockResolvedValue([]);
+    backend.rdpSupported.mockResolvedValue(false);
+    backend.rdpMode.mockResolvedValue('unsupported');
+    backend.rdpList.mockResolvedValue([]);
     backend.sessionRead.mockResolvedValue({ output: "", closed: false });
     backend.sessionClose.mockResolvedValue(undefined);
     backend.sessionWrite.mockResolvedValue(undefined); backend.sessionResize.mockResolvedValue(undefined);
@@ -49,6 +55,216 @@ describe("连接管理", () => {
     await wrapper.get("[data-test=start-connect]").trigger("click");
     await flushPromises();
   }
+
+  it('不支持远程桌面的宿主沿用 SSH 表单，也不请求 RDP 资料', async () => {
+    const wrapper = mount(ConnectionsPage);
+    await flushPromises();
+    await wrapper.get('[data-test=new]').trigger('click');
+    expect(wrapper.find('[data-test=connection-type]').exists()).toBe(false);
+    expect(wrapper.get('[data-test=username]').isVisible()).toBe(true);
+    expect(backend.rdpList).not.toHaveBeenCalled();
+    wrapper.unmount();
+  });
+
+  it('创建、编辑和删除本机 RDP 资料，保存失败时保留输入', async () => {
+    const saved = { id: 'rdp-1', name: '工作站', host: 'pc.example.org', port: 3389 };
+    backend.rdpSupported.mockResolvedValue(true);
+    backend.rdpMode.mockResolvedValue('external');
+    backend.rdpList.mockResolvedValueOnce([]).mockResolvedValueOnce([saved])
+      .mockResolvedValueOnce([{ ...saved, port: 3390 }]).mockResolvedValueOnce([]);
+    backend.rdpSave.mockRejectedValueOnce('RDP_INVALID_HOST').mockResolvedValueOnce(saved)
+      .mockResolvedValueOnce({ ...saved, port: 3390 });
+    const wrapper = mount(ConnectionsPage, { attachTo: document.body });
+    try {
+      await flushPromises();
+      const opener = wrapper.get<HTMLButtonElement>('[data-test=new]');
+      opener.element.focus();
+      await opener.trigger('click');
+      expect(wrapper.get<HTMLSelectElement>('[data-test=connection-type]').element.value).toBe('ssh');
+      await wrapper.get('[data-test=connection-type]').setValue('rdp');
+      expect(wrapper.find('[data-test=username]').exists()).toBe(false);
+      expect(wrapper.get<HTMLInputElement>('[data-test=rdp-port]').element.value).toBe('3389');
+      await wrapper.get('[data-test=rdp-name]').setValue(saved.name);
+      await wrapper.get('[data-test=rdp-host]').setValue('http://invalid');
+      await wrapper.get('[data-test=rdp-form]').trigger('submit');
+      await flushPromises();
+      expect(wrapper.get('[data-test=rdp-editor-error]').text()).toContain('主机');
+      expect(wrapper.get<HTMLInputElement>('[data-test=rdp-host]').element.value).toBe('http://invalid');
+      await wrapper.get('[data-test=rdp-host]').setValue(saved.host);
+      await wrapper.get('[data-test=rdp-port]').setValue('');
+      await wrapper.get('[data-test=rdp-form]').trigger('submit');
+      await flushPromises();
+      expect(backend.rdpSave).toHaveBeenLastCalledWith({ ...saved, id: expect.any(String) });
+      expect(wrapper.get('[data-test=rdp-row]').text()).toContain('RDP');
+      expect(document.activeElement).toBe(opener.element);
+
+      await wrapper.get('[data-test=rdp-edit]').trigger('click');
+      await wrapper.get('[data-test=rdp-port]').setValue(3390);
+      await wrapper.get('[data-test=rdp-form]').trigger('submit');
+      await flushPromises();
+      expect(backend.rdpSave).toHaveBeenLastCalledWith({ ...saved, port: 3390 });
+      expect(wrapper.get('[data-test=rdp-row]').text()).toContain(':3390');
+      await wrapper.get('[data-test=rdp-delete]').trigger('click');
+      await wrapper.get('[data-test=rdp-delete-dialog]').trigger('keydown', { key: 'Escape' });
+      expect(backend.rdpDelete).not.toHaveBeenCalled();
+      expect(wrapper.find('[data-test=rdp-delete-dialog]').exists()).toBe(false);
+      await wrapper.get('[data-test=rdp-delete]').trigger('click');
+      await wrapper.get('[data-test=rdp-confirm-delete]').trigger('click');
+      await flushPromises();
+      expect(backend.rdpDelete).toHaveBeenCalledWith(saved.id);
+      expect(wrapper.find('[data-test=rdp-row]').exists()).toBe(false);
+    } finally {
+      wrapper.unmount();
+    }
+  });
+
+  it('SSH 会话继续运行，等待 Windows 客户端启动时忽略重复连接', async () => {
+    backend.rdpSupported.mockResolvedValue(true);
+    backend.rdpMode.mockResolvedValue('external');
+    backend.rdpList.mockResolvedValue([{ id: 'rdp-1', name: '工作站', host: 'pc.example.org', port: 3389 }]);
+    backend.sshOpen.mockResolvedValueOnce({ status: 'connected', sessionId: 's1' });
+    let complete!: (client: 'windows') => void;
+    backend.rdpLaunch.mockReturnValueOnce(new Promise<'windows'>(resolve => { complete = resolve; }));
+    const wrapper = mount(ConnectionsPage);
+    try {
+      await flushPromises();
+      await wrapper.get('[data-test=connect]').trigger('click');
+      await manualPasswordConnect(wrapper, 'temporary');
+      const row = wrapper.get('[data-test=rdp-row]');
+      await row.trigger('dblclick');
+      await row.trigger('dblclick');
+      expect(backend.rdpLaunch).toHaveBeenCalledExactlyOnceWith('rdp-1');
+      expect(wrapper.get<HTMLButtonElement>('[data-test=rdp-connect]').element.disabled).toBe(true);
+      expect(wrapper.find('[data-test=terminal]').exists()).toBe(true);
+      expect(backend.sessionClose).not.toHaveBeenCalled();
+      complete('windows');
+      await flushPromises();
+      expect(wrapper.get('[data-test=rdp-launch-status]').text()).toContain('已打开 Windows 远程桌面客户端');
+      backend.rdpLaunch.mockRejectedValueOnce('RDP_CLIENT_MISSING');
+      await wrapper.get('[data-test=rdp-connect]').trigger('click');
+      await flushPromises();
+      expect(wrapper.get('[data-test=rdp-list-error]').text()).toContain('未找到 Windows 远程桌面客户端');
+      expect(wrapper.get<HTMLButtonElement>('[data-test=rdp-connect]').element.disabled).toBe(false);
+    } finally {
+      wrapper.unmount();
+    }
+  });
+
+  it('macOS 内置标签页可确认或取消证书，重复连接聚焦已有标签，SSH 继续运行', async () => {
+    const saved = { id: 'rdp-mac', name: '工作站', host: 'pc.example.org', port: 3390 };
+    backend.rdpMode.mockResolvedValue('embedded');
+    backend.rdpList.mockResolvedValue([saved]);
+    backend.sshOpen.mockResolvedValueOnce({ status: 'connected', sessionId: 's1' });
+    backend.rdpConnect.mockResolvedValueOnce({ sessionId: 'r1', reused: false })
+      .mockResolvedValueOnce({ sessionId: 'r2', reused: false });
+    backend.rdpDisconnect.mockResolvedValue(undefined);
+    backend.rdpConfirm.mockResolvedValue(undefined);
+    backend.rdpLogin.mockResolvedValue(undefined);
+    const wrapper = mount(ConnectionsPage);
+    try {
+      await flushPromises();
+      await wrapper.get('[data-test=connect]').trigger('click');
+      await manualPasswordConnect(wrapper, 'temporary');
+      await wrapper.get('[data-test=rdp-connect]').trigger('click');
+      await flushPromises();
+      expect(backend.rdpConnect).toHaveBeenCalledExactlyOnceWith(saved.id, expect.any(Object));
+      expect(wrapper.get('[data-test=rdp-tab]').attributes('aria-selected')).toBe('true');
+      await wrapper.get('[data-test=session-tab]').trigger('click');
+      await flushPromises();
+      expect(wrapper.get('[data-test=terminal]').isVisible()).toBe(true);
+      await wrapper.get('[data-test=rdp-connect]').trigger('click');
+      expect(backend.rdpConnect).toHaveBeenCalledTimes(1);
+      expect(wrapper.get('[data-test=rdp-tab]').attributes('aria-selected')).toBe('true');
+
+      const certificate = { type: 'certificate', target: 'pc.example.org:3390', reason: 'unknownIssuer', fingerprint: 'ab' };
+      const first = backend.rdpConnect.mock.calls[0]![1];
+      first.status({ ...certificate, sessionId: 'r1' });
+      await flushPromises();
+      expect(wrapper.get('[data-test=rdp-certificate]').text()).toContain('pc.example.org:3390');
+      await wrapper.get('[data-test=rdp-reject]').trigger('click');
+      await flushPromises();
+      expect(backend.rdpConfirm).toHaveBeenCalledWith('r1', 'ab', false);
+      first.status({ type: 'failed', sessionId: 'r1', code: 'RDP_CERTIFICATE_INVALID' });
+      await flushPromises();
+      await wrapper.get('[data-test=rdp-retry]').trigger('click');
+      await flushPromises();
+      first.status({ type: 'connected', sessionId: 'r1' });
+      const second = backend.rdpConnect.mock.calls[1]![1];
+      second.status({ ...certificate, sessionId: 'r2' });
+      await flushPromises();
+      await wrapper.get('[data-test=rdp-accept]').trigger('click');
+      expect(backend.rdpConfirm).toHaveBeenLastCalledWith('r2', 'ab', true);
+      second.status({ type: 'login', sessionId: 'r2' });
+      await flushPromises();
+      await wrapper.get('[data-test=rdp-username]').setValue('domain\\user');
+      await wrapper.get('[data-test=rdp-password]').setValue('temporary');
+      await wrapper.get('[data-test=rdp-login]').trigger('submit');
+      await flushPromises();
+      expect(backend.rdpLogin).toHaveBeenCalledWith('r2', { username: 'domain\\user', password: 'temporary', save: false });
+      second.status({ type: 'connected', sessionId: 'r2' });
+      second.streamError();
+      await flushPromises();
+      expect(wrapper.get('[data-test=rdp-retry]').isVisible()).toBe(true);
+      expect(wrapper.text()).toContain('远程桌面画面或输入连接中断');
+      await wrapper.get('[data-test=rdp-close]').trigger('click');
+      await flushPromises();
+      expect(backend.rdpDisconnect).toHaveBeenCalledWith('r2');
+      expect(wrapper.find('[data-test=rdp-tab]').exists()).toBe(false);
+      expect(backend.rdpLaunch).not.toHaveBeenCalled();
+      expect(backend.sessionClose).not.toHaveBeenCalled();
+    } finally {
+      wrapper.unmount();
+    }
+  });
+
+  it('等待连接返回后再关闭 RDP 标签，断开失败时保留后端状态订阅', async () => {
+    backend.rdpMode.mockResolvedValue('embedded');
+    backend.rdpList.mockResolvedValue([{ id: 'rdp-mac', name: '工作站', host: 'pc.example.org', port: 3390 }]);
+    let complete!: (start: { sessionId: string; reused: boolean }) => void;
+    backend.rdpConnect.mockReturnValueOnce(new Promise(resolve => { complete = resolve; }));
+    backend.rdpDisconnect.mockRejectedValueOnce('RDP_CONNECT_TIMEOUT').mockResolvedValueOnce(undefined);
+    const wrapper = mount(ConnectionsPage);
+    try {
+      await flushPromises();
+      await wrapper.get('[data-test=rdp-connect]').trigger('click');
+      await wrapper.get('[data-test=rdp-close]').trigger('click');
+      expect(wrapper.find('[data-test=rdp-tab]').exists()).toBe(true);
+      expect(wrapper.get<HTMLButtonElement>('[data-test=rdp-close]').element.disabled).toBe(true);
+      complete({ sessionId: 'r1', reused: false });
+      await flushPromises();
+      expect(backend.rdpDisconnect).toHaveBeenCalledExactlyOnceWith('r1');
+      backend.rdpConnect.mock.calls[0]![1].status({ type: 'login', sessionId: 'r1' });
+      await flushPromises();
+      expect(wrapper.find('[data-test=rdp-login]').exists()).toBe(true);
+      await wrapper.get('[data-test=rdp-close]').trigger('click');
+      await flushPromises();
+      expect(wrapper.find('[data-test=rdp-tab]').exists()).toBe(false);
+    } finally {
+      wrapper.unmount();
+    }
+  });
+
+  it('已连接的目标端口变更后，发起连接时提示先断开旧会话', async () => {
+    const profile = { id: 'rdp-mac', name: '工作站', host: 'pc.example.org', port: 3390 };
+    backend.rdpMode.mockResolvedValue('embedded');
+    backend.rdpList.mockResolvedValueOnce([profile]).mockResolvedValue([{ ...profile, port: 3391 }]);
+    backend.rdpConnect.mockResolvedValue({ sessionId: 'r1', reused: false });
+    backend.rdpDisconnect.mockResolvedValue(undefined);
+    const wrapper = mount(ConnectionsPage);
+    try {
+      await flushPromises();
+      await wrapper.get('[data-test=rdp-connect]').trigger('click');
+      await flushPromises();
+      await wrapper.get('[data-test=session-tab]').trigger('click');
+      await flushPromises();
+      await wrapper.get('[data-test=rdp-connect]').trigger('click');
+      expect(wrapper.get('[data-test=rdp-tab]').attributes('aria-selected')).toBe('false');
+      expect(wrapper.text()).toContain('请先断开现有远程桌面会话');
+      expect(backend.rdpConnect).toHaveBeenCalledTimes(1);
+    } finally {
+      wrapper.unmount();
+    }
+  });
 
   it("首次认证成功后只用令牌确认保存，重新打开会话时自动使用已存密码", async () => {
     backend.sshOpen.mockResolvedValueOnce({ status: "connected", sessionId: "s1", passwordSaveToken: "first-token" });

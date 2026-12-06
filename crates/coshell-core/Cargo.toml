@@ -14,6 +14,7 @@ coshell-drivers = { path = "../coshell-drivers" }
 coshell-formats = { path = "../coshell-formats" }
 coshell-platform = { path = "../coshell-platform" }
 coshell-plugin-runtime = { path = "../coshell-plugin-runtime" }
+coshell-rdp = { path = "../coshell-rdp" }
 coshell-shell = { path = "../coshell-shell" }
 coshell-sql = { path = "../coshell-sql" }
 coshell-storage = { path = "../coshell-storage" }
@@ -26,6 +27,9 @@ serde_json.workspace = true
 sha2.workspace = true
 tokio.workspace = true
 zeroize.workspace = true
+
+[target.'cfg(target_os = "macos")'.dependencies]
+coshell-rdp = { path = "../coshell-rdp", features = ["engine"] }
 
 [dev-dependencies]
 russh.workspace = true

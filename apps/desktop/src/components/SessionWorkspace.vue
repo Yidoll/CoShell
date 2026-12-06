@@ -1,7 +1,8 @@
 <script setup lang="ts">
 import { computed, nextTick, onMounted, onUnmounted, ref, watch, type Directive } from "vue";
 import { connectionCopy, connectionDelete, connectionList, connectionSave, groupDelete, groupList, groupSave, serverOverview, serverOverviewCancel, sessionClose, sessionRead, sessionSubmit, sessionWrite, sessionResize, sshCancel, sshOpen, sshPasswordState, sshPasswordDecision, sshKeySaved, sshKeySave, sshKeyDelete, sshKeyOperationStatus, sessionRunSaved } from "@/lib/backend/api";
-import type { ConnectionGroup, ConnectionProfile, HostKeyChallenge, Metric, ServerOverviewSnapshot, SessionSubmitResult, SavedCommand } from "@/lib/backend/types";
+import { rdpDelete, rdpLaunch, rdpList, rdpMode, rdpRemoveCredentials, rdpSave } from "@/lib/backend/api";
+import type { ConnectionGroup, ConnectionProfile, HostKeyChallenge, Metric, RdpProfile, ServerOverviewSnapshot, SessionSubmitResult, SavedCommand } from "@/lib/backend/types";
 import TerminalView from './TerminalView.vue';
 import RemoteFilesPanel from './RemoteFilesPanel.vue';
 import SavedCommandsPanel from './SavedCommandsPanel.vue';
@@ -10,7 +11,7 @@ import { SquareTerminal, FolderOpen } from '@lucide/vue';
 import { editTerminalLine } from '@/lib/backend/terminal-input';
 
 const props = withDefaults(defineProps<{ initialProfile?: ConnectionProfile; active?: boolean }>(), { active: true });
-const emit = defineEmits<{ connected: [value: { id: string; profile: ConnectionProfile }]; closed: []; disconnected: [] }>();
+const emit = defineEmits<{ connected: [value: { id: string; profile: ConnectionProfile }]; closed: []; disconnected: []; openRdp: [profile: RdpProfile] }>();
 
 const connections = ref<ConnectionProfile[]>([]);
 const groups = ref<ConnectionGroup[]>([]);
@@ -30,6 +31,26 @@ const filteredConnections = computed(() => {
 });
 const selected = ref<ConnectionProfile | null>(null);
 const editor = ref<ConnectionProfile | null>(null);
+const creatingConnection = ref(false);
+const connectionType = ref<'ssh' | 'rdp'>('ssh');
+const rdpCapability = ref<Awaited<ReturnType<typeof rdpMode>>>('unsupported');
+const supportsRdp = computed(() => rdpCapability.value !== 'unsupported');
+const rdpProfiles = ref<RdpProfile[]>([]);
+const rdpEditor = ref<RdpProfile | null>(null);
+const deletingRdp = ref<RdpProfile | null>(null);
+const rdpEditingBusy = ref(false);
+const rdpLaunching = ref(false);
+const rdpEditorError = ref('');
+const rdpListError = ref('');
+const rdpLaunchStatus = ref('');
+const filteredRdp = computed(() => {
+  if (!supportsRdp.value || groupFilter.value !== 'all') return [];
+  const term = search.value.trim().toLocaleLowerCase();
+  return rdpProfiles.value.filter(({ name, host }) =>
+    [name, host].some(value => value.toLocaleLowerCase().includes(term))
+  );
+});
+const visibleConnectionCount = computed(() => filteredConnections.value.length + filteredRdp.value.length);
 const password = ref("");
 const useSavedPassword = ref(false);
 const passwordSave = ref<{ token: string; session: string; operation: string } | null>(null);
@@ -118,6 +139,7 @@ watch([sessionId, disconnected], ([id, offline], [previous]) => {
 watch(() => props.active, async (active) => {
   if (!active) return;
   void load();
+  void loadRdp();
   await nextTick();
   if (!props.active) return;
   const dialog = workspaceRoot.value?.querySelector<HTMLElement>('.modal-backdrop, [role="alertdialog"]');
@@ -170,6 +192,126 @@ async function load() {
   try { const [items, availableGroups] = await Promise.all([connectionList(), groupList()]); if (!disposed && generation === loadGeneration) { connections.value = items; groups.value = availableGroups; } }
   catch (e) { if (!disposed && generation === loadGeneration) error.value = message(e); }
 }
+
+const rdpErrors = new Map([
+  ['RDP_UNSUPPORTED', '当前客户端不支持远程桌面。'],
+  ['RDP_INVALID_NAME', '请输入有效的连接名称。'],
+  ['RDP_INVALID_HOST', '主机需填写单一主机名或 IP 地址。'],
+  ['RDP_INVALID_PORT', '端口需为 1 至 65535 的整数。'],
+  ['RDP_NOT_FOUND', '找不到该远程桌面连接，请刷新列表。'],
+  ['RDP_CLIENT_MISSING', '未找到 Windows 远程桌面客户端。'],
+  ['RDP_LAUNCH_DENIED', 'Windows 拒绝启动远程桌面客户端，请检查系统权限或策略。'],
+  ['RDP_LAUNCH_FAILED', '无法打开远程桌面客户端，请重试。'],
+]);
+function rdpError(error: unknown, fallback: string) {
+  const code = error instanceof Error ? error.message : error;
+  return typeof code === 'string' ? rdpErrors.get(code) ?? fallback : fallback;
+}
+
+let rdpLoadGeneration = 0;
+async function loadRdp() {
+  const generation = ++rdpLoadGeneration;
+  const isCurrent = () => !disposed && generation === rdpLoadGeneration;
+  const mode = await rdpMode().catch(() => 'unsupported' as const);
+  if (!isCurrent()) return;
+  rdpCapability.value = mode;
+  if (mode === 'unsupported') {
+    rdpProfiles.value = [];
+    rdpListError.value = '';
+    return;
+  }
+  try {
+    const profiles = await rdpList();
+    if (isCurrent()) rdpProfiles.value = profiles;
+  } catch (error) {
+    if (isCurrent()) rdpListError.value = rdpError(error, '无法读取远程桌面连接，请稍后重试。');
+  }
+}
+
+function prepareRdp() {
+  if (!rdpEditor.value) rdpEditor.value = { id: crypto.randomUUID(), name: '', host: '', port: 3389 };
+  rdpEditorError.value = '';
+}
+function editRdp(item: RdpProfile) {
+  closeConnectionEditor();
+  connectionType.value = 'rdp';
+  rdpEditor.value = { ...item };
+  rdpEditorError.value = '';
+}
+async function saveRdp() {
+  if (!rdpEditor.value || rdpEditingBusy.value || !supportsRdp.value) return;
+  rdpEditorError.value = '';
+  const port = String(rdpEditor.value.port).trim() === '' ? 3389 : Number(rdpEditor.value.port);
+  if (!Number.isInteger(port) || port < 1 || port > 65535) {
+    rdpEditorError.value = '端口需为 1 至 65535 的整数。';
+    return;
+  }
+  rdpEditingBusy.value = true;
+  try {
+    await rdpSave({ ...rdpEditor.value, port });
+    if (disposed) return;
+    if (creatingConnection.value) groupFilter.value = 'all';
+    closeConnectionEditor();
+    await loadRdp();
+  } catch (error) {
+    if (!disposed) rdpEditorError.value = rdpError(error, '无法保存远程桌面连接，请重试。');
+  } finally {
+    rdpEditingBusy.value = false;
+  }
+}
+function requestRdpDelete(item: RdpProfile) {
+  deletingRdp.value = item;
+  rdpEditorError.value = '';
+}
+async function removeRdp() {
+  if (!deletingRdp.value || rdpEditingBusy.value) return;
+  rdpEditingBusy.value = true;
+  rdpEditorError.value = '';
+  try {
+    await rdpDelete(deletingRdp.value.id);
+    if (disposed) return;
+    deletingRdp.value = null;
+    await loadRdp();
+  } catch (error) {
+    if (!disposed) rdpEditorError.value = rdpError(error, '无法删除远程桌面连接，请重试。');
+  } finally {
+    rdpEditingBusy.value = false;
+  }
+}
+async function openRdp(id: string) {
+  if (!props.active || !supportsRdp.value || rdpLaunching.value) return;
+  rdpListError.value = '';
+  rdpLaunchStatus.value = '';
+  if (rdpCapability.value === 'embedded') {
+    const profile = rdpProfiles.value.find(item => item.id === id);
+    if (profile) emit('openRdp', profile);
+    return;
+  }
+  rdpLaunching.value = true;
+  try {
+    await rdpLaunch(id);
+    if (!disposed) {
+      rdpLaunchStatus.value = '已打开 Windows 远程桌面客户端。';
+    }
+  } catch (error) {
+    if (!disposed) rdpListError.value = rdpError(error, '无法打开远程桌面客户端，请重试。');
+  } finally {
+    rdpLaunching.value = false;
+  }
+}
+async function forgetRdpCredentials() {
+  if (!rdpEditor.value || rdpEditingBusy.value) return;
+  rdpEditingBusy.value = true;
+  rdpEditorError.value = '';
+  try {
+    await rdpRemoveCredentials(rdpEditor.value.id);
+    closeConnectionEditor();
+  } catch {
+    if (!disposed) rdpEditorError.value = '无法移除远程桌面登录信息，请检查钥匙串后重试。';
+  } finally {
+    rdpEditingBusy.value = false;
+  }
+}
 async function saveGroup() {
   if (!groupName.value.trim() || busy.value) return;
   busy.value = true; error.value = "";
@@ -197,14 +339,31 @@ async function remove() {
   catch (e) { error.value = message(e); } finally { busy.value = false; }
 }
 function create() {
+  if (rdpEditingBusy.value) return;
+  creatingConnection.value = true;
+  connectionType.value = 'ssh';
+  rdpEditor.value = null;
   editor.value = { id: crypto.randomUUID(), name: "", host: "", port: 22, username: "", authentication: "password", groupId: null, notes: "", production: false, alwaysConfirm: false, version: 0 };
   error.value = "";
 }
-function edit(item: ConnectionProfile) { editor.value = { ...item }; error.value = ""; }
+function edit(item: ConnectionProfile) {
+  closeConnectionEditor();
+  connectionType.value = 'ssh';
+  editor.value = { ...item };
+  error.value = "";
+}
+function closeConnectionEditor() {
+  creatingConnection.value = false;
+  editor.value = null;
+  rdpEditor.value = null;
+}
+function requestCloseConnectionEditor() {
+  if (!busy.value && !rdpEditingBusy.value) closeConnectionEditor();
+}
 async function save() {
   if (!editor.value) return;
   busy.value = true; error.value = "";
-  try { await connectionSave({ ...editor.value, port: Number(editor.value.port) }); editor.value = null; await load(); }
+  try { await connectionSave({ ...editor.value, port: Number(editor.value.port) }); closeConnectionEditor(); await load(); }
   catch (e) { error.value = message(e); }
   finally { busy.value = false; }
 }
@@ -418,7 +577,7 @@ async function disconnect() {
   finally { closing.value = false; }
 }
 defineExpose({ close, disconnect, requestConnect, create, createCommand });
-onMounted(() => { void load(); if (props.initialProfile) requestConnect(props.initialProfile); });
+onMounted(() => { void load(); if (props.active) void loadRdp(); if (props.initialProfile) requestConnect(props.initialProfile); });
 onUnmounted(() => { disposed = true; sessionGeneration++; pastePending.value = ''; cancelOverview(); if (overviewTimer) clearInterval(overviewTimer); cancelConnect(); if (pollTimer) clearTimeout(pollTimer); if (sessionId.value) void sessionClose(sessionId.value).catch(() => {}); });
 </script>
 
@@ -428,15 +587,28 @@ onUnmounted(() => { disposed = true; sessionGeneration++; pastePending.value = '
     <WorkbenchLayout ref="layout">
       <template #connections>
 <section class="connections-card">
-        <div class="connections-card__heading"><span>{{ filteredConnections.length }} 个连接</span><button data-test="new" type="button" aria-label="新建连接" title="新建连接" @click="create">＋</button></div>
+        <div class="connections-card__heading"><span>{{ visibleConnectionCount }} 个连接</span><button data-test="new" type="button" aria-label="新建连接" title="新建连接" @click="create">＋</button></div>
         <div class="connection-toolbar"><label>搜索<input v-model="search" data-test="search" type="search" placeholder="名称、主机或用户名" /></label><label>分组<select v-model="groupFilter" data-test="group-filter"><option value="all">全部分组</option><option value="ungrouped">未分组</option><option v-for="group in groups" :key="group.id" :value="group.id">{{ group.name }}</option></select></label><button data-test="new-group" type="button" :disabled="busy" @click="requestGroupEdit()">新建分组</button><button v-if="selectedGroup" data-test="edit-group" type="button" :disabled="busy" @click="requestGroupEdit(selectedGroup)">编辑分组</button><button v-if="selectedGroup" data-test="delete-group" type="button" :disabled="busy" @click="deletingGroup = selectedGroup; error = ''">删除分组</button></div>
       <section class="connection-list" aria-label="连接列表">
-        <div v-if="filteredConnections.length" class="connection-list__labels" aria-hidden="true"><span>名称 / 主机</span><span>操作</span></div>
-        <p v-if="connections.length === 0" class="empty-state">尚无连接，点击“新建连接”开始。</p>
-        <p v-else-if="filteredConnections.length === 0" class="empty-state">没有匹配的连接。</p>
+        <p v-if="rdpListError" data-test="rdp-list-error" class="inline-error" role="alert">{{ rdpListError }}</p>
+        <p v-if="rdpLaunchStatus" data-test="rdp-launch-status" class="command-notice" role="status">{{ rdpLaunchStatus }}</p>
+        <div v-if="visibleConnectionCount" class="connection-list__labels" aria-hidden="true"><span>名称 / 主机</span><span>操作</span></div>
+        <p v-if="connections.length === 0 && rdpProfiles.length === 0" class="empty-state">尚无连接，点击“新建连接”开始。</p>
+        <p v-else-if="visibleConnectionCount === 0" class="empty-state">没有匹配的连接。</p>
         <article v-for="item in filteredConnections" :key="item.id" class="connection-row" :class="{ 'is-selected': selected?.id === item.id }" @dblclick="!sessionId && !busy && requestConnect(item)">
           <div class="connection-info"><strong>{{ item.name }}</strong><span v-if="item.production" class="production-badge">生产</span><small>{{ item.username }}@{{ item.host }}:{{ item.port }} · {{ groups.find(g => g.id === item.groupId)?.name || '未分组' }}</small></div>
           <div class="row-actions"><button type="button" :disabled="!!sessionId || busy" title="关闭会话后可编辑连接" @click="edit(item)">编辑</button><button data-test="copy" type="button" :disabled="busy" @click="requestCopy(item)">复制</button><button data-test="delete" type="button" :disabled="busy" @click="deleting = item">删除</button><button class="primary-button" data-test="connect" type="button" :disabled="!!sessionId || busy" @click="requestConnect(item)">连接</button></div>
+        </article>
+        <article v-for="item in filteredRdp" :key="`rdp-${item.id}`" class="connection-row" data-test="rdp-row" @dblclick="openRdp(item.id)">
+          <div class="connection-info">
+            <strong>{{ item.name }}</strong>
+            <small>{{ item.host.includes(':') ? `[${item.host}]` : item.host }}:{{ item.port }} · RDP</small>
+          </div>
+          <div class="row-actions" @dblclick.stop>
+            <button data-test="rdp-edit" type="button" :disabled="rdpEditingBusy" @click="editRdp(item)">编辑</button>
+            <button data-test="rdp-delete" type="button" :disabled="rdpEditingBusy" @click="requestRdpDelete(item)">删除</button>
+            <button class="primary-button" data-test="rdp-connect" type="button" :disabled="rdpLaunching" @click="openRdp(item.id)">连接</button>
+          </div>
         </article>
       </section>
       </section>
@@ -472,9 +644,44 @@ onUnmounted(() => { disposed = true; sessionGeneration++; pastePending.value = '
       <template #commands><SavedCommandsPanel ref="commandsPanel" :disabled="!sessionId||disconnected||closing||busy||!!savedPending" @run="runSavedCommand" /></template>
     </WorkbenchLayout>
     <div v-if="savedPending" class="modal-backdrop"><section v-focus-dialog="()=>{if(!busy)savedPending=null}" class="dialog warning-box" role="alertdialog" aria-modal="true" aria-label="确认保存命令"><strong>{{savedPending.risk==='dangerous'?'危险命令':'未知风险命令'}}</strong><p>{{selected?.name}} {{selected?.production?'· 生产':''}} · {{savedPending.categories.join('、')}}</p><pre>{{savedPending.command.content}}</pre><p>将通过独立命令执行；确认后无法保证撤回远端操作。</p><button type="button" :disabled="busy" @click="savedPending=null">取消</button><button type="button" :disabled="busy" @click="runSavedCommand(savedPending.command,true)">确认执行</button></section></div>
-    <div v-if="editor" v-focus-dialog class="modal-backdrop" @click.self="!busy && (editor = null)"><section class="dialog" role="dialog" aria-modal="true" aria-labelledby="editor-title"><h2 id="editor-title">{{ connections.some(c => c.id === editor?.id) ? '编辑连接' : '新建连接' }}</h2><p v-if="error" class="inline-error" role="alert">{{ error }}</p>
-      <form @submit.prevent="save"><label>名称<input v-model.trim="editor.name" data-test="name" required maxlength="128" /></label><label>主机<input v-model.trim="editor.host" data-test="host" required maxlength="255" /></label><div class="form-row"><label>端口<input v-model.number="editor.port" type="number" min="1" max="65535" required /></label><label>用户名<input v-model.trim="editor.username" data-test="username" required /></label></div>
-      <label>认证方式<select v-model="editor.authentication"><option value="password">密码</option><option value="private_key">私钥</option><option value="ssh_agent">SSH Agent</option></select></label><label>分组<select v-model="editor.groupId"><option :value="null">未分组</option><option v-for="group in groups" :key="group.id" :value="group.id">{{ group.name }}</option></select></label><label>备注<textarea v-model="editor.notes" rows="2"></textarea></label><label class="check-label"><input v-model="editor.production" data-test="production" type="checkbox" />生产环境</label><label class="check-label"><input v-model="editor.alwaysConfirm" type="checkbox" />始终确认危险或未知命令</label><div class="dialog-actions"><button type="button" :disabled="busy" @click="editor = null">取消</button><button class="primary-button" type="submit" :disabled="busy">保存</button></div></form></section></div>
+    <div v-if="editor || rdpEditor" v-focus-dialog="requestCloseConnectionEditor" class="modal-backdrop" @click.self="requestCloseConnectionEditor">
+      <section class="dialog" role="dialog" aria-modal="true" aria-labelledby="editor-title">
+        <h2 id="editor-title">{{ creatingConnection ? '新建连接' : connectionType === 'rdp' ? '编辑远程桌面连接' : '编辑连接' }}</h2>
+        <label v-if="supportsRdp && creatingConnection">连接类型
+          <select v-model="connectionType" data-test="connection-type" :disabled="busy || rdpEditingBusy" @change="connectionType === 'rdp' && prepareRdp()">
+            <option value="ssh">SSH</option>
+            <option value="rdp">远程桌面（RDP）</option>
+          </select>
+        </label>
+        <div v-if="connectionType === 'ssh' && editor">
+          <p v-if="error" class="inline-error" role="alert">{{ error }}</p>
+          <form @submit.prevent="save"><label>名称<input v-model.trim="editor.name" data-test="name" required maxlength="128" /></label><label>主机<input v-model.trim="editor.host" data-test="host" required maxlength="255" /></label><div class="form-row"><label>端口<input v-model.number="editor.port" type="number" min="1" max="65535" required /></label><label>用户名<input v-model.trim="editor.username" data-test="username" required /></label></div>
+          <label>认证方式<select v-model="editor.authentication"><option value="password">密码</option><option value="private_key">私钥</option><option value="ssh_agent">SSH Agent</option></select></label><label>分组<select v-model="editor.groupId"><option :value="null">未分组</option><option v-for="group in groups" :key="group.id" :value="group.id">{{ group.name }}</option></select></label><label>备注<textarea v-model="editor.notes" rows="2"></textarea></label><label class="check-label"><input v-model="editor.production" data-test="production" type="checkbox" />生产环境</label><label class="check-label"><input v-model="editor.alwaysConfirm" type="checkbox" />始终确认危险或未知命令</label><div class="dialog-actions"><button type="button" :disabled="busy" @click="requestCloseConnectionEditor">取消</button><button class="primary-button" type="submit" :disabled="busy">保存</button></div></form>
+        </div>
+        <form v-else-if="rdpEditor" data-test="rdp-form" @submit.prevent="saveRdp">
+          <p v-if="rdpEditorError" data-test="rdp-editor-error" class="inline-error" role="alert">{{ rdpEditorError }}</p>
+          <label>名称<input v-model.trim="rdpEditor.name" data-test="rdp-name" required maxlength="128" :disabled="rdpEditingBusy" /></label>
+          <label>主机<input v-model="rdpEditor.host" data-test="rdp-host" required maxlength="255" :disabled="rdpEditingBusy" /></label>
+          <label>端口<input v-model.number="rdpEditor.port" data-test="rdp-port" type="number" min="1" max="65535" placeholder="3389" :disabled="rdpEditingBusy" /></label>
+          <div class="dialog-actions">
+            <button type="button" :disabled="rdpEditingBusy" @click="requestCloseConnectionEditor">取消</button>
+            <button v-if="!creatingConnection && rdpCapability === 'embedded'" type="button" :disabled="rdpEditingBusy" @click="forgetRdpCredentials">移除登录信息</button>
+            <button class="primary-button" type="submit" :disabled="rdpEditingBusy || !supportsRdp">保存</button>
+          </div>
+        </form>
+      </section>
+    </div>
+    <div v-if="deletingRdp" v-focus-dialog class="modal-backdrop" data-test="rdp-delete-dialog" @click.self="!rdpEditingBusy && (deletingRdp = null)">
+      <section class="dialog" role="alertdialog" aria-modal="true" aria-label="删除远程桌面连接">
+        <h2>删除远程桌面连接</h2>
+        <p>确定删除“{{ deletingRdp.name }}”？已打开的远程桌面可在客户端中继续使用。</p>
+        <p v-if="rdpEditorError" class="inline-error" role="alert">{{ rdpEditorError }}</p>
+        <div class="dialog-actions">
+          <button type="button" :disabled="rdpEditingBusy" @click="deletingRdp = null">取消</button>
+          <button class="danger-button" data-test="rdp-confirm-delete" type="button" :disabled="rdpEditingBusy" @click="removeRdp">删除</button>
+        </div>
+      </section>
+    </div>
     <div v-if="groupDialog" v-focus-dialog class="modal-backdrop" @click.self="!busy && (groupDialog = false)"><section class="dialog" role="dialog" aria-modal="true" aria-labelledby="group-title"><h2 id="group-title">{{ groupEditing ? '编辑分组' : '新建分组' }}</h2><p v-if="error" class="inline-error" role="alert">{{ error }}</p><form @submit.prevent="saveGroup"><label>分组名称<input v-model.trim="groupName" data-test="group-name" required maxlength="128" /></label><div class="dialog-actions"><button type="button" :disabled="busy" @click="groupDialog = false">取消</button><button class="primary-button" data-test="save-group" type="submit" :disabled="busy || !groupName.trim()">保存</button></div></form></section></div>
     <div v-if="deletingGroup" v-focus-dialog class="modal-backdrop" @click.self="!busy && (deletingGroup = null)"><section class="dialog" role="alertdialog" aria-modal="true" aria-labelledby="delete-group-title"><h2 id="delete-group-title">删除分组</h2><p>确定删除分组“{{ deletingGroup.name }}”？关联连接将移至未分组；含子分组、正在连接或存在活动会话时无法删除，请先关闭相关会话。</p><p v-if="error" class="inline-error" role="alert">{{ error }}</p><div class="dialog-actions"><button type="button" :disabled="busy" @click="deletingGroup = null">取消</button><button class="danger-button" data-test="confirm-delete-group" type="button" :disabled="busy" @click="removeGroup">删除</button></div></section></div>
     <div v-if="copying" v-focus-dialog class="modal-backdrop" @click.self="!busy && (copying = null)"><section class="dialog" role="dialog" aria-modal="true" aria-labelledby="copy-title"><h2 id="copy-title">复制连接</h2><p>仅复制连接资料，不复制认证秘密。</p><p v-if="error" class="inline-error" role="alert">{{ error }}</p><form data-test="copy-form" @submit.prevent="copy"><label>新连接名称<input v-model.trim="copyName" data-test="copy-name" required maxlength="128" /></label><div class="dialog-actions"><button type="button" :disabled="busy" @click="copying = null">取消</button><button class="primary-button" type="submit" :disabled="busy || !copyName.trim()">复制</button></div></form></section></div>

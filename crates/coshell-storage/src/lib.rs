@@ -10,7 +10,7 @@ pub mod secret_receipt;
 pub mod webdav_secret_receipt;
 
 /// The newest on-disk schema understood by this version of CoShell.
-pub const CURRENT_SCHEMA_VERSION: u32 = 11;
+pub const CURRENT_SCHEMA_VERSION: u32 = 12;
 
 #[derive(Debug)]
 pub enum MigrationError {
@@ -112,9 +112,23 @@ pub fn migrate(connection: &mut Connection) -> Result<(), MigrationError> {
         transaction.execute_batch(V11_SCHEMA)?;
         transaction.pragma_update(None, "user_version", 11)?;
     }
+    if version < 12 {
+        transaction.execute_batch(V12_SCHEMA)?;
+        transaction.pragma_update(None, "user_version", 12)?;
+    }
     transaction.commit()?;
     Ok(())
 }
+
+const V12_SCHEMA: &str = r#"
+CREATE TABLE rdp_connections (
+    id TEXT PRIMARY KEY NOT NULL,
+    name TEXT NOT NULL,
+    host TEXT NOT NULL,
+    port INTEGER NOT NULL DEFAULT 3389 CHECK (port BETWEEN 1 AND 65535)
+);
+INSERT INTO schema_migrations(version) VALUES(12);
+"#;
 
 const V11_SCHEMA: &str = r#"
 -- Recheck databases that already ran an older v10 migration without validation.

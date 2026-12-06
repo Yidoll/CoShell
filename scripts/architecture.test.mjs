@@ -36,6 +36,7 @@ const expectedCrateDirectories = [
   "coshell-ai-provider",
   "coshell-plugin-runtime",
   "coshell-drivers",
+  "coshell-rdp",
   "coshell-core",
   "coshell-web",
   "coshell-cli",
@@ -119,6 +120,7 @@ test("implementation crates do not depend on application layers", () => {
     "coshell-ai-provider",
     "coshell-plugin-runtime",
     "coshell-drivers",
+    "coshell-rdp",
   ]);
 
   for (const manifest of manifests.filter((candidate) => implementationCrates.has(candidate.name))) {

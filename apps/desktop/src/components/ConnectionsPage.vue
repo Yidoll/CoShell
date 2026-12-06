@@ -1,12 +1,17 @@
 <script setup lang="ts">
 import { nextTick, onUnmounted, ref } from 'vue';
 import SessionWorkspace from './SessionWorkspace.vue';
-import type { ConnectionProfile } from '@/lib/backend/types';
+import RdpWorkspace from './RdpWorkspace.vue';
+import type { ConnectionProfile, RdpProfile } from '@/lib/backend/types';
 
 const props = withDefaults(defineProps<{ active?: boolean }>(), { active: true });
 type Tab = { key: number; profile?: ConnectionProfile; sessionId?: string; disconnected?: boolean };
 const tabs = ref<Tab[]>([{ key: 1 }]);
 const active = ref(1);
+const rdpTab = ref<{ key: number; profile: RdpProfile }>();
+const rdpWorkspace = ref<InstanceType<typeof RdpWorkspace>>();
+const rdpError = ref('');
+const rdpClosing = ref(false);
 const menu = ref<number | null>(null);
 const operating = ref(false);
 const confirmKeys = ref<number[] | null>(null);
@@ -19,6 +24,35 @@ function bind(key: number, value: unknown) {
 function add(profile?: ConnectionProfile) {
   if (tabs.value.length >= 32) { menu.value = null; return; }
   const key = nextKey++; tabs.value.push({ key, profile }); active.value = key; menu.value = null;
+}
+function openRdp(profile: RdpProfile) {
+  if (rdpClosing.value) return;
+  rdpError.value = '';
+  const current = rdpTab.value;
+  if (current?.profile.id === profile.id && current.profile.port === profile.port &&
+      current.profile.host.toLowerCase() === profile.host.toLowerCase()) {
+    active.value = current.key;
+    return;
+  }
+  if (current && (!rdpWorkspace.value || rdpWorkspace.value.isBusy())) {
+    rdpError.value = '请先断开现有远程桌面会话，再连接其他目标。';
+    return;
+  }
+  const key = nextKey++;
+  rdpTab.value = { key, profile };
+  active.value = key;
+  menu.value = null;
+}
+async function closeRdp() {
+  if (rdpClosing.value) return;
+  rdpClosing.value = true;
+  try {
+    if (await rdpWorkspace.value?.stop() === false) return;
+    if (active.value === rdpTab.value?.key) active.value = tabs.value[0]!.key;
+    rdpTab.value = undefined;
+  } finally {
+    rdpClosing.value = false;
+  }
 }
 function connected(key: number, value: { id: string; profile: ConnectionProfile }) {
   const tab = tabs.value.find(t => t.key === key); if (tab) { tab.profile = value.profile; tab.sessionId = value.id; tab.disconnected = false; }
@@ -75,9 +109,15 @@ onUnmounted(() => document.removeEventListener('click', outside));
           <button data-test="close-all" type="button" role="menuitem" :disabled="operating" @click="requestRemove(tabs.map(t => t.key))">关闭全部</button>
         </div>
       </div>
+      <div v-if="rdpTab" class="session-tabs__item session-tabs__rdp">
+        <button data-test="rdp-tab" type="button" role="tab" :aria-selected="active === rdpTab.key" @click="active = rdpTab.key; menu = null">{{ rdpTab.profile.name }} · RDP</button>
+        <button data-test="rdp-close" type="button" :aria-label="`关闭远程桌面 ${rdpTab.profile.name}`" :disabled="rdpClosing" @click="closeRdp">×</button>
+      </div>
       <button type="button" class="session-tabs__add" aria-label="新建会话" :disabled="operating || tabs.length >= 32" @click="add()">＋</button>
     </div>
-    <SessionWorkspace v-for="tab in tabs" v-show="active === tab.key" :key="tab.key" :ref="value => bind(tab.key, value)" :active="props.active && active === tab.key" :initial-profile="tab.profile && !tab.sessionId ? tab.profile : undefined" @connected="connected(tab.key, $event)" @closed="workspaceClosed(tab.key)" @disconnected="tab.disconnected = true" />
+    <p v-if="rdpError" class="inline-error" role="alert">{{ rdpError }}</p>
+    <SessionWorkspace v-for="tab in tabs" v-show="active === tab.key" :key="tab.key" :ref="value => bind(tab.key, value)" :active="props.active && active === tab.key" :initial-profile="tab.profile && !tab.sessionId ? tab.profile : undefined" @connected="connected(tab.key, $event)" @closed="workspaceClosed(tab.key)" @disconnected="tab.disconnected = true" @open-rdp="openRdp" />
+    <RdpWorkspace v-if="rdpTab" v-show="active === rdpTab.key" :key="rdpTab.key" ref="rdpWorkspace" :profile="rdpTab.profile" :active="props.active && active === rdpTab.key" />
     <div v-if="confirmKeys" class="tabs-confirm" @keydown.esc="confirmKeys = null"><section role="alertdialog" aria-modal="true" aria-label="关闭会话"><h2>关闭会话</h2><p>将断开选中的活动会话，确定继续吗？</p><button data-test="cancel-close-tabs" type="button" @click="confirmKeys = null">取消</button><button data-test="confirm-close-tabs" type="button" @click="remove(confirmKeys); confirmKeys = null">关闭</button></section></div>
   </div>
 </template>
@@ -87,6 +127,8 @@ onUnmounted(() => document.removeEventListener('click', outside));
 .session-tabs__item { position:relative; flex:none; }
 .session-tabs__item > button { border:0; border-bottom:2px solid transparent; border-radius:0; background:transparent; padding:9px 14px; }
 .session-tabs__item > button[aria-selected="true"] { border-bottom-color:var(--accent); background:var(--surface); }
+.session-tabs__rdp { display:flex; align-items:center; }
+.session-tabs__rdp > button:last-child { padding-inline:8px; }
 .session-tabs__dot { display:inline-block; width:7px; height:7px; border-radius:50%; background:#16855f; margin-right:7px; }
 .session-tabs__dot--offline { background:#9ca8ad; }
 .session-tabs__add { border:0; background:transparent; font-size:18px; }

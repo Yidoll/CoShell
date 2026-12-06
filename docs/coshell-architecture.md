@@ -33,6 +33,7 @@ flowchart TD
     CORE --> PLUGIN[coshell-plugin-runtime]
     CORE --> PLATFORM[coshell-platform]
     CORE --> STORAGE[coshell-storage]
+    CORE --> RDP[coshell-rdp]
     CORE -. 后续接入 .-> SHELL[coshell-shell]
     CORE -. 后续接入 .-> BACKUP[coshell-backup]
 ```
@@ -51,6 +52,7 @@ flowchart TD
 | `coshell-ai-provider` | 模型 Provider 和流协议 | 工具业务编排 |
 | `coshell-plugin-runtime` | 插件 Manifest、权限和生命周期 | 具体业务插件实现 |
 | `coshell-drivers` | 数据源连接与执行适配 | 应用工作流和 UI 状态 |
+| `coshell-rdp` | RDP 协议适配、TLS 握手、画面解码和输入编码 | 会话编排、凭据持久化和 UI |
 | `coshell-core` | 跨能力的应用编排、安全和状态 | 传输协议细节 |
 | `coshell-web` | HTTP 路由和 Web 运行时 | 重复业务实现 |
 | `coshell-cli` | 命令行参数与输出 | 重复业务实现 |

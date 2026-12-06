@@ -9,6 +9,7 @@ desktop / web / cli / mcp
             +-- coshell-drivers -- coshell-sql -- coshell-types
             |       +-- coshell-platform
             +-- coshell-storage
+            +-- coshell-rdp
             +-- coshell-plugin-runtime -- coshell-types + coshell-platform
             +-- coshell-ai-provider -- coshell-platform
             +-- coshell-formats -- coshell-types
@@ -34,6 +35,7 @@ desktop / web / cli / mcp
 | `coshell-ai-provider` | 模型 Provider、流式协议和 Token 用量 |
 | `coshell-plugin-runtime` | 插件包、签名、安装、权限和 Host API |
 | `coshell-drivers` | 数据源驱动、连接、执行、隧道和 Agent 分发 |
+| `coshell-rdp` | 内置远程桌面的 RDP 协议适配、TLS 握手、画面解码和键鼠输入编码 |
 | `coshell-core` | 连接、查询、任务、AI 工具和安全策略的应用编排 |
 | `coshell-web` | Axum HTTP/SSE/WebSocket 适配 |
 | `coshell-cli` | 命令行参数与输出适配 |

@@ -6,6 +6,9 @@ use coshell_core::RuntimeService;
 use coshell_types::HealthReport;
 use tauri::Manager;
 
+mod rdp;
+mod rdp_frames;
+
 #[tauri::command]
 async fn remote_list(
     runtime: tauri::State<'_, DesktopRuntime>,
@@ -496,6 +499,9 @@ pub fn run() {
                 .webdav_auto_interval()
                 .map_err(std::io::Error::other)?;
             app.manage(runtime);
+            app.manage(rdp::RdpFrames::default());
+            #[cfg(target_os = "macos")]
+            tauri::async_runtime::spawn_blocking(coshell_platform::rdp::cleanup_expired_handoffs);
             let app_handle = app.handle().clone();
             let enabled =
                 std::sync::Arc::new(std::sync::atomic::AtomicBool::new(interval.is_some()));
@@ -525,8 +531,33 @@ pub fn run() {
             });
             Ok(())
         })
+        .on_window_event(|window, event| {
+            if let tauri::WindowEvent::Destroyed = event {
+                let label = window.label().to_owned();
+                if let Some(runtime) = window.try_state::<DesktopRuntime>() {
+                    let sessions = runtime.rdp_sessions().clone();
+                    tauri::async_runtime::spawn(
+                        async move { sessions.disconnect_owner(&label).await },
+                    );
+                }
+            }
+        })
         .invoke_handler(tauri::generate_handler![
             health,
+            rdp::rdp_supported,
+            rdp::rdp_list,
+            rdp::rdp_save,
+            rdp::rdp_delete,
+            rdp::rdp_launch,
+            rdp::rdp_mode,
+            rdp::rdp_connect,
+            rdp::rdp_frame_ack,
+            rdp::rdp_confirm,
+            rdp::rdp_login,
+            rdp::rdp_input,
+            rdp::rdp_refresh,
+            rdp::rdp_disconnect,
+            rdp::rdp_remove_credentials,
             saved_command_list,
             saved_command_save,
             saved_command_delete,
@@ -580,6 +611,13 @@ pub fn run() {
             server_overview,
             server_overview_cancel
         ])
-        .run(tauri::generate_context!())
-        .expect("error while running CoShell desktop");
+        .build(tauri::generate_context!())
+        .expect("error while building CoShell desktop")
+        .run(|app, event| {
+            if let tauri::RunEvent::Exit = event {
+                if let Some(runtime) = app.try_state::<DesktopRuntime>() {
+                    runtime.rdp_sessions().cancel_all();
+                }
+            }
+        });
 }

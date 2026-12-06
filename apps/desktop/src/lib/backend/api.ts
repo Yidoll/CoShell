@@ -1,5 +1,7 @@
-import type { Backend, ConnectionGroup, ConnectionProfile, HealthOptions, HealthStatus } from "@/lib/backend/types";
+import type { Backend, ConnectionGroup, ConnectionProfile, HealthOptions, HealthStatus, RdpClient, RdpInput } from "@/lib/backend/types";
 import { detectBackendRuntime, type BackendRuntime } from "@/lib/backend/runtime";
+import type { RdpListeners, RdpLogin } from '@/lib/backend/types';
+import type { RdpDisplayInput } from '@/lib/rdp-display';
 
 let backend: Backend | undefined;
 export async function remoteRealpath(sessionId:string,path:string){return(await resolveBackend()).remoteRealpath(sessionId,path);}
@@ -34,6 +36,28 @@ export async function connectionList() { return (await resolveBackend()).connect
 export async function connectionSave(input: ConnectionProfile) { return (await resolveBackend()).connectionSave(input); }
 export async function connectionCopy(source: string, id: string, name: string) { return (await resolveBackend()).connectionCopy(source, id, name); }
 export async function connectionDelete(id: string) { return (await resolveBackend()).connectionDelete(id); }
+export async function rdpSupported() { return (await resolveBackend()).rdpSupported(); }
+export async function rdpList() { return (await resolveBackend()).rdpList(); }
+export async function rdpSave(input: RdpInput) { return (await resolveBackend()).rdpSave(input); }
+export async function rdpDelete(id: string) { return (await resolveBackend()).rdpDelete(id); }
+export async function rdpMode() { return (await resolveBackend()).rdpMode(); }
+export async function rdpConnect(profileId: string, listeners: RdpListeners) { return (await resolveBackend()).rdpConnect(profileId, listeners); }
+export async function rdpConfirm(sessionId: string, fingerprint: string, accepted: boolean) { return (await resolveBackend()).rdpConfirm(sessionId, fingerprint, accepted); }
+export async function rdpLogin(sessionId: string, login: RdpLogin) { return (await resolveBackend()).rdpLogin(sessionId, login); }
+export async function rdpInput(sessionId: string, input: RdpDisplayInput) { return (await resolveBackend()).rdpInput(sessionId, input); }
+export async function rdpRefresh(sessionId: string) { return (await resolveBackend()).rdpRefresh(sessionId); }
+export async function rdpDisconnect(sessionId: string) { return (await resolveBackend()).rdpDisconnect(sessionId); }
+export async function rdpRemoveCredentials(profileId: string) { return (await resolveBackend()).rdpRemoveCredentials(profileId); }
+
+// Each SSH workspace owns its own connection list, but the native launch is shared.
+const rdpLaunches = new Map<string, Promise<RdpClient>>();
+export function rdpLaunch(id: string): Promise<RdpClient> {
+  const pending = rdpLaunches.get(id);
+  if (pending) return pending;
+  const launch = resolveBackend().then(transport => transport.rdpLaunch(id)).finally(() => rdpLaunches.delete(id));
+  rdpLaunches.set(id, launch);
+  return launch;
+}
 export async function groupList() { return (await resolveBackend()).groupList(); }
 export async function groupSave(input: ConnectionGroup) { return (await resolveBackend()).groupSave(input); }
 export async function groupDelete(id: string) { return (await resolveBackend()).groupDelete(id); }

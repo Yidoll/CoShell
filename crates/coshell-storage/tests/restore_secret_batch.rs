@@ -41,7 +41,7 @@ fn batch_restore_switches_only_staged_secret_in_same_transaction() {
 fn v8_upgrade_allows_cleanup_of_own_committed_ssh_secret_but_not_staged_reuse() {
     let mut db = rusqlite::Connection::open_in_memory().unwrap();
     coshell_storage::migrate(&mut db).unwrap();
-    db.execute_batch("DROP TRIGGER restore_cleanup_owned; DELETE FROM schema_migrations WHERE version>=9; PRAGMA user_version=8;").unwrap();
+    db.execute_batch("DROP TABLE rdp_connections; DELETE FROM schema_migrations WHERE version=12; DROP TRIGGER restore_cleanup_owned; DELETE FROM schema_migrations WHERE version>=9; PRAGMA user_version=8;").unwrap();
     db.execute_batch("DROP TRIGGER restore_journal_cross; CREATE TRIGGER restore_journal_cross BEFORE INSERT ON restore_secret_journal WHEN EXISTS(SELECT 1 FROM secret_operation_receipts WHERE operation_id=NEW.batch_id OR secret_id=NEW.secret_id) BEGIN SELECT RAISE(ABORT,'old conflict'); END;").unwrap();
     db.execute("INSERT INTO connections(id,name,host,port,username,authentication) VALUES('c','n','h',22,'u','private_key')", []).unwrap();
     db.execute("INSERT INTO secret_operation_receipts(operation_id,connection_id,secret_type,secret_id,state,cleanup_pending) VALUES('ssh-op','c','ssh_private_key_bundle_v1','old-id','committed',0)", []).unwrap();
@@ -59,7 +59,7 @@ fn v8_upgrade_allows_cleanup_of_own_committed_ssh_secret_but_not_staged_reuse() 
 fn v9_upgrade_requires_exact_current_owner_for_cleanup() {
     let mut db = rusqlite::Connection::open_in_memory().unwrap();
     coshell_storage::migrate(&mut db).unwrap();
-    db.execute_batch("DROP TRIGGER restore_cleanup_owned; DELETE FROM schema_migrations WHERE version>=10; PRAGMA user_version=9;").unwrap();
+    db.execute_batch("DROP TABLE rdp_connections; DELETE FROM schema_migrations WHERE version=12; DROP TRIGGER restore_cleanup_owned; DELETE FROM schema_migrations WHERE version>=10; PRAGMA user_version=9;").unwrap();
     db.execute("INSERT INTO connections(id,name,host,port,username,authentication) VALUES('a','a','h',22,'u','password'),('b','b','h',22,'u','password')", []).unwrap();
     db.execute(
         "INSERT INTO connection_secret_refs VALUES('a','password','owned')",
@@ -91,7 +91,7 @@ fn v9_upgrade_requires_exact_current_owner_for_cleanup() {
 fn v9_upgrade_fails_closed_on_existing_unowned_cleanup() {
     let mut db = rusqlite::Connection::open_in_memory().unwrap();
     coshell_storage::migrate(&mut db).unwrap();
-    db.execute_batch("DROP TRIGGER restore_cleanup_owned; DELETE FROM schema_migrations WHERE version>=10; PRAGMA user_version=9;").unwrap();
+    db.execute_batch("DROP TABLE rdp_connections; DELETE FROM schema_migrations WHERE version=12; DROP TRIGGER restore_cleanup_owned; DELETE FROM schema_migrations WHERE version>=10; PRAGMA user_version=9;").unwrap();
     db.execute("INSERT INTO restore_secret_journal VALUES('batch','victim','password','unknown-id','cleanup')", []).unwrap();
     assert!(coshell_storage::migrate(&mut db).is_err());
     assert_eq!(
@@ -111,7 +111,7 @@ fn v9_upgrade_fails_closed_on_existing_unowned_cleanup() {
 fn v10_upgrade_rechecks_existing_unowned_cleanup_and_preserves_data() {
     let mut db = rusqlite::Connection::open_in_memory().unwrap();
     coshell_storage::migrate(&mut db).unwrap();
-    db.execute_batch("DROP TRIGGER restore_cleanup_owned; DELETE FROM schema_migrations WHERE version=11; PRAGMA user_version=10;").unwrap();
+    db.execute_batch("DROP TABLE rdp_connections; DELETE FROM schema_migrations WHERE version=12; DROP TRIGGER restore_cleanup_owned; DELETE FROM schema_migrations WHERE version=11; PRAGMA user_version=10;").unwrap();
     db.execute("INSERT INTO restore_secret_journal VALUES('batch','victim','password','unknown-id','cleanup')", []).unwrap();
     assert!(coshell_storage::migrate(&mut db).is_err());
     assert_eq!(
@@ -131,7 +131,7 @@ fn v10_upgrade_rechecks_existing_unowned_cleanup_and_preserves_data() {
 fn v10_upgrade_preserves_cleanup_with_matching_committed_receipt() {
     let mut db = rusqlite::Connection::open_in_memory().unwrap();
     coshell_storage::migrate(&mut db).unwrap();
-    db.execute_batch("DROP TRIGGER restore_cleanup_owned; DELETE FROM schema_migrations WHERE version=11; PRAGMA user_version=10;").unwrap();
+    db.execute_batch("DROP TABLE rdp_connections; DELETE FROM schema_migrations WHERE version=12; DROP TRIGGER restore_cleanup_owned; DELETE FROM schema_migrations WHERE version=11; PRAGMA user_version=10;").unwrap();
     db.execute("INSERT INTO connections(id,name,host,port,username,authentication) VALUES('c','n','h',22,'u','private_key')", []).unwrap();
     db.execute("INSERT INTO secret_operation_receipts(operation_id,connection_id,secret_type,secret_id,state,cleanup_pending) VALUES('ssh-op','c','ssh_private_key_bundle_v1','old-id','committed',0)", []).unwrap();
     db.execute("INSERT INTO restore_secret_journal VALUES('batch','c','ssh_private_key_bundle_v1','old-id','cleanup')", []).unwrap();
@@ -139,7 +139,7 @@ fn v10_upgrade_preserves_cleanup_with_matching_committed_receipt() {
     assert_eq!(
         db.pragma_query_value(None, "user_version", |r| r.get::<_, u32>(0))
             .unwrap(),
-        11
+        coshell_storage::CURRENT_SCHEMA_VERSION
     );
     let entry: (String, String, String, String, String) = db
         .query_row(

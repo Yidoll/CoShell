@@ -4,6 +4,7 @@ members = [
   "src-tauri",
   "crates/coshell-types",
   "crates/coshell-platform",
+  "crates/coshell-rdp",
   "crates/coshell-storage",
   "crates/coshell-shell",
   "crates/coshell-backup",

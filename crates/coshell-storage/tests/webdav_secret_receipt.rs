@@ -59,7 +59,7 @@ fn v3_to_v4_preserves_pending_ssh_receipts_and_journal() {
     SecretReceiptRepository::new(&mut db)
         .prepare("ssh-op", "c", "password", "ssh-id")
         .unwrap();
-    db.execute_batch("DROP TRIGGER backup_run_prune_aborted_profile; DROP TRIGGER backup_runs_provisional_insert; DROP TRIGGER backup_runs_provisional_update; DROP VIEW active_webdav_profiles; DROP TRIGGER webdav_provisional_block_update; DROP TRIGGER webdav_provisional_block_delete; DROP TABLE webdav_provisional_profiles; DROP TRIGGER connection_ref_webdav_pending_insert; DROP TRIGGER connection_ref_webdav_pending_update; DROP TRIGGER webdav_ref_webdav_pending_insert; DROP TRIGGER webdav_ref_webdav_pending_update; DROP TRIGGER ssh_journal_cross_operation; DROP TRIGGER webdav_journal_cross_operation; DROP TABLE webdav_secret_journal; DROP TABLE webdav_secret_receipts; DELETE FROM schema_migrations WHERE version>=4; PRAGMA user_version=3;").unwrap();
+    db.execute_batch("DROP TABLE rdp_connections; DELETE FROM schema_migrations WHERE version=12; DROP TRIGGER backup_run_prune_aborted_profile; DROP TRIGGER backup_runs_provisional_insert; DROP TRIGGER backup_runs_provisional_update; DROP VIEW active_webdav_profiles; DROP TRIGGER webdav_provisional_block_update; DROP TRIGGER webdav_provisional_block_delete; DROP TABLE webdav_provisional_profiles; DROP TRIGGER connection_ref_webdav_pending_insert; DROP TRIGGER connection_ref_webdav_pending_update; DROP TRIGGER webdav_ref_webdav_pending_insert; DROP TRIGGER webdav_ref_webdav_pending_update; DROP TRIGGER ssh_journal_cross_operation; DROP TRIGGER webdav_journal_cross_operation; DROP TABLE webdav_secret_journal; DROP TABLE webdav_secret_receipts; DELETE FROM schema_migrations WHERE version>=4; PRAGMA user_version=3;").unwrap();
     migrate(&mut db).unwrap();
     let receipt = SecretReceiptRepository::new(&mut db)
         .get("ssh-op")
@@ -141,7 +141,7 @@ fn v5_pending_profile_with_backup_runs_can_be_recovered_without_losing_runs() {
         )
         .unwrap();
     remove_v8_and_later(&db);
-    db.execute_batch("DROP TRIGGER backup_run_prune_aborted_profile; DROP TRIGGER backup_runs_provisional_insert; DROP TRIGGER backup_runs_provisional_update; DROP VIEW active_webdav_profiles; DELETE FROM schema_migrations WHERE version>=6; PRAGMA user_version=5; INSERT INTO backup_runs(id,profile_id,snapshot_id,state,started_at) VALUES ('run','pending','snap','failed','now'),('run2','pending','snap2','failed','now');").unwrap();
+    db.execute_batch("DROP TABLE rdp_connections; DELETE FROM schema_migrations WHERE version=12; DROP TRIGGER backup_run_prune_aborted_profile; DROP TRIGGER backup_runs_provisional_insert; DROP TRIGGER backup_runs_provisional_update; DROP VIEW active_webdav_profiles; DELETE FROM schema_migrations WHERE version>=6; PRAGMA user_version=5; INSERT INTO backup_runs(id,profile_id,snapshot_id,state,started_at) VALUES ('run','pending','snap','failed','now'),('run2','pending','snap2','failed','now');").unwrap();
     migrate(&mut db).unwrap();
     WebDavSecretReceiptRepository(&mut db)
         .finish("legacy", "secret")
@@ -240,7 +240,7 @@ fn v6_to_v7_reclaims_aborted_profiles_with_no_remaining_runs() {
         .finish("op", "secret")
         .unwrap();
     remove_v8_and_later(&db);
-    db.execute_batch("DROP TRIGGER backup_run_prune_aborted_profile; DELETE FROM backup_runs WHERE id='run'; DELETE FROM schema_migrations WHERE version=7; PRAGMA user_version=6;").unwrap();
+    db.execute_batch("DROP TABLE rdp_connections; DELETE FROM schema_migrations WHERE version=12; DROP TRIGGER backup_run_prune_aborted_profile; DELETE FROM backup_runs WHERE id='run'; DELETE FROM schema_migrations WHERE version=7; PRAGMA user_version=6;").unwrap();
     migrate(&mut db).unwrap();
     assert_eq!(
         db.query_row(
@@ -317,7 +317,7 @@ fn v7_migration_reclaims_only_unreferenced_aborted_profiles_in_mixed_data() {
             "staged-id",
         )
         .unwrap();
-    db.execute_batch("INSERT INTO webdav_profiles(id,url,remote_directory,username,credential_secret_id) VALUES ('credentialed','https://example.org/','/','u','existing-id'); INSERT INTO webdav_profiles(id,url,remote_directory,username) VALUES ('empty','https://example.org/','/','u'),('retained','https://example.org/','/','u'); INSERT INTO webdav_secret_receipts(operation_id,profile_id,secret_id,state,cleanup_pending) VALUES ('cred-op','credentialed','prior-id','aborted',0),('empty-op','empty','empty-id','aborted',0),('retained-op','retained','retained-id','aborted',0); INSERT INTO webdav_provisional_profiles(operation_id,profile_id) VALUES ('cred-op','credentialed'),('empty-op','empty'),('retained-op','retained'); DROP TRIGGER backup_runs_provisional_insert; INSERT INTO backup_runs(id,profile_id,snapshot_id,state,started_at) VALUES ('legacy','retained','snap','failed','now'); CREATE TRIGGER backup_runs_provisional_insert BEFORE INSERT ON backup_runs WHEN EXISTS(SELECT 1 FROM webdav_provisional_profiles WHERE profile_id=NEW.profile_id) BEGIN SELECT RAISE(ABORT,'profile creation pending'); END; DROP TRIGGER backup_run_prune_aborted_profile; DELETE FROM schema_migrations WHERE version=7; PRAGMA user_version=6;").unwrap();
+    db.execute_batch("DROP TABLE rdp_connections; DELETE FROM schema_migrations WHERE version=12; INSERT INTO webdav_profiles(id,url,remote_directory,username,credential_secret_id) VALUES ('credentialed','https://example.org/','/','u','existing-id'); INSERT INTO webdav_profiles(id,url,remote_directory,username) VALUES ('empty','https://example.org/','/','u'),('retained','https://example.org/','/','u'); INSERT INTO webdav_secret_receipts(operation_id,profile_id,secret_id,state,cleanup_pending) VALUES ('cred-op','credentialed','prior-id','aborted',0),('empty-op','empty','empty-id','aborted',0),('retained-op','retained','retained-id','aborted',0); INSERT INTO webdav_provisional_profiles(operation_id,profile_id) VALUES ('cred-op','credentialed'),('empty-op','empty'),('retained-op','retained'); DROP TRIGGER backup_runs_provisional_insert; INSERT INTO backup_runs(id,profile_id,snapshot_id,state,started_at) VALUES ('legacy','retained','snap','failed','now'); CREATE TRIGGER backup_runs_provisional_insert BEFORE INSERT ON backup_runs WHEN EXISTS(SELECT 1 FROM webdav_provisional_profiles WHERE profile_id=NEW.profile_id) BEGIN SELECT RAISE(ABORT,'profile creation pending'); END; DROP TRIGGER backup_run_prune_aborted_profile; DELETE FROM schema_migrations WHERE version=7; PRAGMA user_version=6;").unwrap();
     migrate(&mut db).unwrap();
     for id in ["staged", "credentialed", "retained", "p"] {
         assert_eq!(

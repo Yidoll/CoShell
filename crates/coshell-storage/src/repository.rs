@@ -23,6 +23,14 @@ pub struct ConnectionRecord {
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
+pub struct RdpRecord {
+    pub id: String,
+    pub name: String,
+    pub host: String,
+    pub port: u16,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub struct SecretReference {
     pub connection_id: String,
     pub secret_type: String,
@@ -91,6 +99,39 @@ impl<'a> Repository<'a> {
     /// The connection must have been initialized with `migrate`.
     pub fn new(db: &'a mut Connection) -> Self {
         Self { db }
+    }
+
+    pub fn list_rdp(&self) -> Result<Vec<RdpRecord>> {
+        let mut query = self
+            .db
+            .prepare("SELECT id, name, host, port FROM rdp_connections ORDER BY name, id")?;
+        let rows = query.query_map([], rdp_row)?;
+        rows.collect()
+    }
+
+    pub fn get_rdp(&self, id: &str) -> Result<Option<RdpRecord>> {
+        self.db
+            .query_row(
+                "SELECT id, name, host, port FROM rdp_connections WHERE id=?1",
+                [id],
+                rdp_row,
+            )
+            .optional()
+    }
+
+    pub fn save_rdp(&mut self, record: &RdpRecord) -> Result<()> {
+        self.db.execute(
+            "INSERT INTO rdp_connections (id, name, host, port) VALUES (?1, ?2, ?3, ?4)
+             ON CONFLICT(id) DO UPDATE SET name=excluded.name, host=excluded.host, port=excluded.port",
+            params![record.id, record.name, record.host, record.port],
+        )?;
+        Ok(())
+    }
+
+    pub fn delete_rdp(&mut self, id: &str) -> Result<bool> {
+        self.db
+            .execute("DELETE FROM rdp_connections WHERE id=?1", [id])
+            .map(|rows| rows != 0)
     }
 
     /// Caller holds the cross-process secret-operation lock throughout the protocol.
@@ -752,6 +793,15 @@ impl<'a> Repository<'a> {
         }
         tx.commit()
     }
+}
+
+fn rdp_row(row: &rusqlite::Row<'_>) -> Result<RdpRecord> {
+    Ok(RdpRecord {
+        id: row.get(0)?,
+        name: row.get(1)?,
+        host: row.get(2)?,
+        port: row.get(3)?,
+    })
 }
 
 fn normalize_timestamp(value: &str) -> Result<String> {

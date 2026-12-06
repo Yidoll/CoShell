@@ -1312,6 +1312,7 @@ pub struct DesktopRuntime {
     store_override: Option<Arc<dyn coshell_platform::secret_store::SecretStore>>,
     service: ConnectionService,
     path: Option<PathBuf>,
+    rdp_sessions: crate::rdp::session::RdpSessions,
     state: AsyncMutex<State>,
     gate: CommandGate,
     saved_lock: Mutex<()>,
@@ -2372,6 +2373,8 @@ impl DesktopRuntime {
         let store = coshell_platform::secret_store::PlatformSecretStore::for_data_dir(parent)
             .map_err(|_| error("凭据存储不可用"))?;
         crate::ssh_key_store::recover_all(path, &store).map_err(error)?;
+        #[cfg(target_os = "macos")]
+        this.rdp_sessions.set_store(Arc::new(store));
         this.path = Some(path.to_path_buf());
         this._runtime_lock = Some(lock);
         Ok(this)
@@ -2382,6 +2385,7 @@ impl DesktopRuntime {
             #[cfg(test)]
             store_override: None,
             path: None,
+            rdp_sessions: crate::rdp::session::RdpSessions::default(),
             state: AsyncMutex::new(State {
                 sessions: HashMap::new(),
                 challenges: HashMap::new(),
@@ -2401,6 +2405,101 @@ impl DesktopRuntime {
             _runtime_lock: None,
         })
     }
+    pub async fn rdp_list(&self) -> Result<Vec<crate::rdp::RdpProfile>, String> {
+        self.service
+            .rdp_list()
+            .map(|records| records.into_iter().map(Into::into).collect())
+    }
+
+    pub async fn rdp_get(&self, id: &str) -> Result<crate::rdp::RdpProfile, String> {
+        self.rdp_profile(id)
+    }
+
+    fn rdp_profile(&self, id: &str) -> Result<crate::rdp::RdpProfile, String> {
+        crate::rdp::validate_id(id)?;
+        let record = self.service.rdp_get(id)?.ok_or("RDP_NOT_FOUND")?;
+        crate::rdp::validate_target(&record.host, record.port)?;
+        Ok(record.into())
+    }
+
+    pub async fn rdp_save(
+        &self,
+        input: crate::rdp::RdpInput,
+    ) -> Result<crate::rdp::RdpProfile, String> {
+        let record = input.into_record()?;
+        #[cfg(target_os = "macos")]
+        self.rdp_sessions.edit_profile(|credentials| {
+            use crate::rdp::session::Endpoint;
+            if let Some(previous) = self.service.rdp_get(&record.id)? {
+                if Endpoint::new(&previous.host, previous.port)
+                    != Endpoint::new(&record.host, record.port)
+                {
+                    credentials.remove_if_configured(&record.id)?;
+                }
+            }
+            self.service.rdp_save(&record)
+        })?;
+        #[cfg(not(target_os = "macos"))]
+        self.service.rdp_save(&record)?;
+        Ok(record.into())
+    }
+
+    pub async fn rdp_delete(&self, id: &str) -> Result<(), String> {
+        crate::rdp::validate_id(id)?;
+        #[cfg(target_os = "macos")]
+        return self.rdp_sessions.edit_profile(|credentials| {
+            if self.service.rdp_get(id)?.is_none() {
+                return Err("RDP_NOT_FOUND".into());
+            }
+            credentials.remove_if_configured(id)?;
+            self.service.rdp_delete(id)?;
+            Ok(())
+        });
+        #[cfg(not(target_os = "macos"))]
+        self.service
+            .rdp_delete(id)?
+            .then_some(())
+            .ok_or_else(|| "RDP_NOT_FOUND".into())
+    }
+
+    pub fn rdp_sessions(&self) -> &crate::rdp::session::RdpSessions {
+        &self.rdp_sessions
+    }
+
+    pub async fn rdp_connect(
+        &self,
+        owner: &str,
+        id: &str,
+        on_event: impl Fn(crate::rdp::session::RdpSessionEvent) + Send + Sync + 'static,
+        on_frame: impl Fn(crate::rdp::session::RdpFrame) + Send + Sync + 'static,
+    ) -> Result<crate::rdp::session::RdpConnect, String> {
+        #[cfg(target_os = "macos")]
+        return self.rdp_sessions.edit_profile(|credentials| {
+            let profile = self.rdp_profile(id)?;
+            self.rdp_sessions
+                .begin_locked(credentials, owner, profile, on_event, on_frame)
+                .map_err(str::to_owned)
+        });
+        #[cfg(not(target_os = "macos"))]
+        {
+            let _ = (owner, id, on_event, on_frame);
+            Err("RDP_UNSUPPORTED".into())
+        }
+    }
+
+    pub async fn rdp_remove_credentials(&self, id: &str) -> Result<(), String> {
+        #[cfg(target_os = "macos")]
+        return self.rdp_sessions.edit_profile(|credentials| {
+            self.rdp_profile(id)?;
+            credentials.remove(id).map_err(str::to_owned)
+        });
+        #[cfg(not(target_os = "macos"))]
+        {
+            let _ = id;
+            Err("RDP_UNSUPPORTED".into())
+        }
+    }
+
     pub async fn list(&self) -> Result<Vec<ConnectionDto>, String> {
         let _state = self.state.lock().await;
         self.service

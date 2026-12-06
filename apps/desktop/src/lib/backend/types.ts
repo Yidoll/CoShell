@@ -1,3 +1,5 @@
+import type { RdpDisplayFrame, RdpDisplayInput } from '@/lib/rdp-display';
+
 export interface HealthComponent {
   name: string;
   state: "ready" | "degraded";
@@ -15,7 +17,44 @@ export interface HealthOptions {
   signal?: AbortSignal;
 }
 
+export interface RdpProfile {
+  id: string;
+  name: string;
+  host: string;
+  port: number;
+}
+
+export type RdpInput = Omit<RdpProfile, 'port'> & { port?: number };
+export type RdpClient = 'windows';
+export type RdpMode = 'embedded' | 'external' | 'unsupported';
+export type RdpSessionStart = { sessionId: string; reused: boolean };
+export type RdpLogin = { username: string; password: string; save: boolean };
+export type RdpSessionEvent = { sessionId: string } & (
+  { type: 'connecting' | 'connected' | 'login' }
+  | { type: 'certificate'; target: string; reason: string; fingerprint: string }
+  | { type: 'disconnected'; code?: string }
+  | { type: 'failed' | 'warning'; code: string }
+);
+export type RdpListeners = {
+  status(event: RdpSessionEvent): void;
+  frame(frame: RdpDisplayFrame): void;
+  streamError?(): void;
+};
+
 export interface Backend {
+  rdpSupported(): Promise<boolean>;
+  rdpList(): Promise<RdpProfile[]>;
+  rdpSave(input: RdpInput): Promise<RdpProfile>;
+  rdpDelete(id: string): Promise<void>;
+  rdpLaunch(id: string): Promise<RdpClient>;
+  rdpMode(): Promise<RdpMode>;
+  rdpConnect(profileId: string, listeners: RdpListeners): Promise<RdpSessionStart>;
+  rdpConfirm(sessionId: string, fingerprint: string, accepted: boolean): Promise<void>;
+  rdpLogin(sessionId: string, login: RdpLogin): Promise<void>;
+  rdpInput(sessionId: string, input: RdpDisplayInput): Promise<void>;
+  rdpRefresh(sessionId: string): Promise<void>;
+  rdpDisconnect(sessionId: string): Promise<void>;
+  rdpRemoveCredentials(profileId: string): Promise<void>;
   remoteRealpath(sessionId:string,path:string):Promise<string>;
   remoteList(sessionId:string,path:string):Promise<RemoteFileEntry[]>;
   remoteStat(sessionId:string,path:string):Promise<RemoteFileEntry>;

@@ -4,6 +4,8 @@ import { expect, it, vi } from 'vitest';
 import SessionWorkspace from '../SessionWorkspace.vue';
 
 const api = vi.hoisted(() => ({
+  rdpMode: vi.fn().mockResolvedValue('unsupported'), rdpList: vi.fn().mockResolvedValue([]),
+  rdpSave: vi.fn(), rdpDelete: vi.fn(), rdpLaunch: vi.fn(),
   connectionList: vi.fn().mockResolvedValue([]), groupList: vi.fn().mockResolvedValue([]),
   connectionCopy: vi.fn(), connectionDelete: vi.fn(), connectionSave: vi.fn(), groupDelete: vi.fn(), groupSave: vi.fn(),
   serverOverview: vi.fn(), serverOverviewCancel: vi.fn().mockResolvedValue(undefined), sessionClose: vi.fn().mockResolvedValue(undefined),

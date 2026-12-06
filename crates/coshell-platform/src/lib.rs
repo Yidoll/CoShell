@@ -1,6 +1,7 @@
 use serde::{Deserialize, Serialize};
 
 pub mod data_dir;
+pub mod rdp;
 pub mod secret_store;
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]

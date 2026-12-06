@@ -15,6 +15,12 @@ zeroize.workspace = true
 
 [target.'cfg(target_os = "windows")'.dependencies]
 keyring = { workspace = true, features = ["windows-native"] }
+windows-sys = { version = "=0.59.0", features = ["Win32_System_SystemInformation"] }
 
 [target.'cfg(target_os = "macos")'.dependencies]
 keyring = { workspace = true, features = ["apple-native"] }
+getrandom.workspace = true
+libc = "0.2"
+
+[dev-dependencies]
+getrandom.workspace = true

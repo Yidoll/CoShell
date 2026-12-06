@@ -6,6 +6,7 @@ pub mod backup_snapshot;
 pub mod command_intent;
 pub mod directory_outbox;
 pub mod publication_outbox;
+pub mod rdp;
 pub mod remote_files;
 pub mod restore_secrets;
 pub mod saved_commands;

@@ -53,6 +53,7 @@ fn initializes_empty_database_with_all_v1_tables() {
         "schema_migrations",
         "connection_groups",
         "connections",
+        "rdp_connections",
         "connection_secret_refs",
         "trusted_host_keys",
         "command_history",
@@ -103,6 +104,46 @@ fn repeated_migration_preserves_data_and_does_not_duplicate_version() {
         .unwrap();
     assert_eq!(value, "dark");
     assert_eq!(count, CURRENT_SCHEMA_VERSION);
+}
+
+#[test]
+fn upgrades_v11_database_and_keeps_rdp_out_of_ssh_backup_and_restore() {
+    use coshell_storage::Repository;
+
+    let file = TestDatabase::new();
+    let mut db = Connection::open(file.path()).unwrap();
+    migrate(&mut db).unwrap();
+    db.execute_batch(
+        "DROP TABLE rdp_connections;
+         DELETE FROM schema_migrations WHERE version > 11;
+         PRAGMA user_version = 11;
+         INSERT INTO connections(id,name,host,username,authentication)
+         VALUES ('same-id','saved target','ssh.example','user','password');",
+    )
+    .unwrap();
+    let backup_v11 = Repository::new(&mut db).snapshot().unwrap();
+
+    migrate(&mut db).unwrap();
+    db.execute(
+        "INSERT INTO rdp_connections(id,name,host,port) VALUES ('same-id','saved target','desktop.example',3389)",
+        [],
+    )
+    .unwrap();
+    let mut repository = Repository::new(&mut db);
+    assert_eq!(repository.snapshot_for_backup().unwrap().0, backup_v11);
+    let mut restored = backup_v11.clone();
+    restored.connections[0].host = "restored.example".into();
+    repository.restore_snapshot(&restored).unwrap();
+    assert_eq!(repository.snapshot().unwrap(), restored);
+    drop(db);
+    let mut reopened = Connection::open(file.path()).unwrap();
+    migrate(&mut reopened).unwrap();
+    let repository = Repository::new(&mut reopened);
+    assert_eq!(
+        repository.get_rdp("same-id").unwrap().unwrap().host,
+        "desktop.example"
+    );
+    assert_eq!(repository.snapshot().unwrap(), restored);
 }
 
 #[test]
@@ -263,7 +304,7 @@ fn upgrades_existing_v1_database_without_losing_records() {
     migrate(&mut db).unwrap();
     // Remove later tables and triggers attached to v1 tables before replaying
     // migrations; otherwise this would be a mixed-version schema, not v1.
-    db.execute_batch("DROP TRIGGER restore_ref_pending_insert; DROP TRIGGER restore_ref_pending_update; DROP TRIGGER restore_webdav_pending_insert; DROP TRIGGER restore_webdav_pending_update; DROP TRIGGER restore_ssh_journal_cross; DROP TRIGGER restore_webdav_journal_cross; DROP TABLE restore_secret_journal; DROP TABLE restore_secret_receipts; DROP TRIGGER backup_run_prune_aborted_profile; DROP TRIGGER backup_runs_provisional_insert; DROP TRIGGER backup_runs_provisional_update; DROP VIEW active_webdav_profiles; DROP TRIGGER webdav_provisional_block_update; DROP TRIGGER webdav_provisional_block_delete; DROP TABLE webdav_provisional_profiles; DROP TRIGGER connection_ref_webdav_pending_insert; DROP TRIGGER connection_ref_webdav_pending_update; DROP TRIGGER webdav_ref_webdav_pending_insert; DROP TRIGGER webdav_ref_webdav_pending_update; DROP TRIGGER ssh_journal_cross_operation; DROP TRIGGER webdav_journal_cross_operation; DROP TABLE webdav_secret_journal; DROP TABLE webdav_secret_receipts; DROP TRIGGER secret_ref_reject_pending_insert; DROP TRIGGER secret_ref_reject_pending_update; DROP TRIGGER webdav_secret_reject_pending_insert; DROP TRIGGER webdav_secret_reject_pending_update; DROP TABLE secret_write_journal; DROP TABLE secret_operation_receipts; DELETE FROM schema_migrations WHERE version>=2; PRAGMA user_version=1; INSERT INTO app_settings(key,value) VALUES ('preserve','yes');").unwrap();
+    db.execute_batch("DROP TABLE rdp_connections; DELETE FROM schema_migrations WHERE version=12; DROP TRIGGER restore_ref_pending_insert; DROP TRIGGER restore_ref_pending_update; DROP TRIGGER restore_webdav_pending_insert; DROP TRIGGER restore_webdav_pending_update; DROP TRIGGER restore_ssh_journal_cross; DROP TRIGGER restore_webdav_journal_cross; DROP TABLE restore_secret_journal; DROP TABLE restore_secret_receipts; DROP TRIGGER backup_run_prune_aborted_profile; DROP TRIGGER backup_runs_provisional_insert; DROP TRIGGER backup_runs_provisional_update; DROP VIEW active_webdav_profiles; DROP TRIGGER webdav_provisional_block_update; DROP TRIGGER webdav_provisional_block_delete; DROP TABLE webdav_provisional_profiles; DROP TRIGGER connection_ref_webdav_pending_insert; DROP TRIGGER connection_ref_webdav_pending_update; DROP TRIGGER webdav_ref_webdav_pending_insert; DROP TRIGGER webdav_ref_webdav_pending_update; DROP TRIGGER ssh_journal_cross_operation; DROP TRIGGER webdav_journal_cross_operation; DROP TABLE webdav_secret_journal; DROP TABLE webdav_secret_receipts; DROP TRIGGER secret_ref_reject_pending_insert; DROP TRIGGER secret_ref_reject_pending_update; DROP TRIGGER webdav_secret_reject_pending_insert; DROP TRIGGER webdav_secret_reject_pending_update; DROP TABLE secret_write_journal; DROP TABLE secret_operation_receipts; DELETE FROM schema_migrations WHERE version>=2; PRAGMA user_version=1; INSERT INTO app_settings(key,value) VALUES ('preserve','yes');").unwrap();
     migrate(&mut db).unwrap();
     let value: String = db
         .query_row(

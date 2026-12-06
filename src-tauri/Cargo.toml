@@ -14,6 +14,7 @@ tauri-build = { version = "2", features = [] }
 
 [dependencies]
 coshell-core = { path = "../crates/coshell-core" }
+coshell-platform = { path = "../crates/coshell-platform" }
 coshell-types = { path = "../crates/coshell-types" }
 tauri.workspace = true
 tokio.workspace = true

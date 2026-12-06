@@ -1,6 +1,8 @@
-import type { ConnectionGroup, ConnectionProfile, HealthOptions, HealthStatus, ServerOverviewSnapshot, SessionReadResult, SessionSubmitResult, SshOpenResult } from "@/lib/backend/types";
+import type { ConnectionGroup, ConnectionProfile, HealthOptions, HealthStatus, RdpClient, RdpInput, RdpProfile, ServerOverviewSnapshot, SessionReadResult, SessionSubmitResult, SshOpenResult } from "@/lib/backend/types";
 import { decodeVersionPage } from './webdav-versions';
 import { decodeSnapshotPage } from './webdav-snapshots';
+import type { RdpListeners, RdpLogin, RdpMode, RdpSessionEvent, RdpSessionStart } from '@/lib/backend/types';
+import type { RdpDisplayInput } from '@/lib/rdp-display';
 
 export async function health(options: HealthOptions = {}): Promise<HealthStatus> {
   if (options.signal?.aborted) throw new DOMException("Request aborted", "AbortError");
@@ -13,6 +15,65 @@ async function invokeCommand<T>(command: string, args?: Record<string, unknown>)
   return invoke<T>(command, args);
 }
 export function connectionList() { return invokeCommand<ConnectionProfile[]>("connection_list"); }
+export function rdpSupported() { return invokeCommand<boolean>("rdp_supported"); }
+export function rdpList() { return invokeCommand<RdpProfile[]>("rdp_list"); }
+export function rdpSave(input: RdpInput) { return invokeCommand<RdpProfile>("rdp_save", { input }); }
+export function rdpDelete(id: string) { return invokeCommand<void>("rdp_delete", { id }); }
+export function rdpLaunch(id: string) { return invokeCommand<RdpClient>("rdp_launch", { id }); }
+export function rdpMode() { return invokeCommand<RdpMode>('rdp_mode'); }
+export async function rdpConnect(profileId: string, listeners: RdpListeners): Promise<RdpSessionStart> {
+  const { Channel, invoke } = await import('@tauri-apps/api/core');
+  const events = new Channel<RdpSessionEvent>(listeners.status);
+  let sessionId = '';
+  let earlyFrame: ArrayBuffer | undefined;
+  const receiveFrame = (data: ArrayBuffer) => {
+    if (!sessionId) {
+      earlyFrame = data;
+      return;
+    }
+    if (!(data instanceof ArrayBuffer) || data.byteLength < 16) {
+      listeners.streamError?.();
+      return;
+    }
+    const view = new DataView(data);
+    const sequence = view.getUint32(0, true);
+    const width = view.getUint16(4, true);
+    const height = view.getUint16(6, true);
+    const x = view.getUint16(8, true);
+    const y = view.getUint16(10, true);
+    const regionWidth = view.getUint16(12, true);
+    const regionHeight = view.getUint16(14, true);
+    if (!regionWidth || !regionHeight || x + regionWidth > width || y + regionHeight > height ||
+        data.byteLength !== 16 + 4 * regionWidth * regionHeight) {
+      listeners.streamError?.();
+      return;
+    }
+    try {
+      listeners.frame({ sequence, width, height, x, y, regionWidth, regionHeight, rgba: new Uint8Array(data, 16) });
+    } catch {
+      listeners.streamError?.();
+      return;
+    }
+    void invoke('rdp_frame_ack', { sessionId, sequence }).catch(error => {
+      if (error !== 'RDP_SESSION_CLOSED') listeners.streamError?.();
+    });
+  };
+  const frames = new Channel<ArrayBuffer>(receiveFrame);
+  const result = await invoke<RdpSessionStart>('rdp_connect', { profileId, events, frames });
+  sessionId = result.sessionId;
+  if (earlyFrame) {
+    const data = earlyFrame;
+    earlyFrame = undefined;
+    receiveFrame(data);
+  }
+  return result;
+}
+export function rdpConfirm(sessionId: string, fingerprint: string, accepted: boolean) { return invokeCommand<void>('rdp_confirm', { sessionId, fingerprint, accepted }); }
+export function rdpLogin(sessionId: string, login: RdpLogin) { return invokeCommand<void>('rdp_login', { sessionId, login }); }
+export function rdpInput(sessionId: string, input: RdpDisplayInput) { return invokeCommand<void>('rdp_input', { sessionId, input }); }
+export function rdpRefresh(sessionId: string) { return invokeCommand<void>('rdp_refresh', { sessionId }); }
+export function rdpDisconnect(sessionId: string) { return invokeCommand<void>('rdp_disconnect', { sessionId }); }
+export function rdpRemoveCredentials(profileId: string) { return invokeCommand<void>('rdp_remove_credentials', { profileId }); }
 export function remoteRealpath(sessionId:string,path:string){return invokeCommand<string>('remote_realpath',{sessionId,path});}
 export function remoteList(sessionId:string,path:string){return invokeCommand<import('./types').RemoteFileEntry[]>('remote_list',{sessionId,path});}
 export function remoteStat(sessionId:string,path:string){return invokeCommand<import('./types').RemoteFileEntry>('remote_stat',{sessionId,path});}

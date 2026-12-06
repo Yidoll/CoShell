@@ -1,6 +1,8 @@
 import type { HealthOptions, HealthStatus } from "@/lib/backend/types";
-import type { ConnectionGroup, ConnectionProfile } from "@/lib/backend/types";
+import type { ConnectionGroup, ConnectionProfile, RdpClient, RdpInput, RdpProfile } from "@/lib/backend/types";
 import type { ServerOverviewSnapshot, SessionReadResult, SessionSubmitResult, SshOpenResult } from "@/lib/backend/types";
+import type { RdpListeners, RdpLogin, RdpMode, RdpSessionStart } from '@/lib/backend/types';
+import type { RdpDisplayInput } from '@/lib/rdp-display';
 
 export async function health(options: HealthOptions = {}): Promise<HealthStatus> {
   const response = await fetch("/api/health", {
@@ -16,6 +18,20 @@ export async function health(options: HealthOptions = {}): Promise<HealthStatus>
 
 // HTTP has no authenticated session transport yet; fail closed until it does.
 function unsupported(): never { throw new Error("当前 Web 模式暂不支持 SSH 连接，请使用桌面版。"); }
+function rdpUnsupported(): never { throw new Error("RDP_UNSUPPORTED"); }
+export async function rdpSupported(): Promise<boolean> { return false; }
+export async function rdpList(): Promise<RdpProfile[]> { return rdpUnsupported(); }
+export async function rdpSave(_input: RdpInput): Promise<RdpProfile> { return rdpUnsupported(); }
+export async function rdpDelete(_id: string): Promise<void> { return rdpUnsupported(); }
+export async function rdpLaunch(_id: string): Promise<RdpClient> { return rdpUnsupported(); }
+export async function rdpMode(): Promise<RdpMode> { return 'unsupported'; }
+export async function rdpConnect(_profileId: string, _listeners: RdpListeners): Promise<RdpSessionStart> { return rdpUnsupported(); }
+export async function rdpConfirm(_sessionId: string, _fingerprint: string, _accepted: boolean): Promise<void> { return rdpUnsupported(); }
+export async function rdpLogin(_sessionId: string, _login: RdpLogin): Promise<void> { return rdpUnsupported(); }
+export async function rdpInput(_sessionId: string, _input: RdpDisplayInput): Promise<void> { return rdpUnsupported(); }
+export async function rdpRefresh(_sessionId: string): Promise<void> { return rdpUnsupported(); }
+export async function rdpDisconnect(_sessionId: string): Promise<void> { return rdpUnsupported(); }
+export async function rdpRemoveCredentials(_profileId: string): Promise<void> { return rdpUnsupported(); }
 export async function remoteRealpath(_sessionId:string,_path:string):Promise<string>{return unsupported();}
 export async function remoteList(_sessionId:string,_path:string):Promise<import('./types').RemoteFileEntry[]>{return unsupported();}
 export async function remoteStat(_sessionId:string,_path:string):Promise<import('./types').RemoteFileEntry>{return unsupported();}

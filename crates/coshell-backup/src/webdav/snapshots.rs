@@ -334,18 +334,30 @@ impl WebDav {
         .await
         .unwrap_or(Err(WebDavError::Timeout))
     }
+    // Listing makes two metadata GETs and one or two package HEADs in sequence.
+    // Bound a stalled request separately so normal round trips don't share its deadline.
+    async fn inspection_request<T>(
+        &self,
+        request: impl std::future::Future<Output = Result<T, WebDavError>>,
+    ) -> Result<T, WebDavError> {
+        tokio::time::timeout(self.timeout / 4, request)
+            .await
+            .unwrap_or(Err(WebDavError::Timeout))
+    }
+
     async fn snapshot_card(&self, directory: &str, cancel: &Cancellation) -> SnapshotCard {
         let mut c = card(directory);
         let manifest = match self
-            .snapshot_read(
+            .inspection_request(self.snapshot_read(
                 snapshot_url(&self.base, directory, format::MANIFEST_FILE).unwrap(),
                 format::MAX_MANIFEST_BYTES,
                 cancel,
-            )
+            ))
             .await
         {
             Ok(v) => v,
             Err(WebDavError::NotFound) => return c,
+            Err(WebDavError::Timeout) => return failed(c, "unavailable", "读取清单超时，请重试"),
             Err(_) => return failed(c, "unavailable", "暂不可读取清单"),
         };
         // A known unsupported format remains visible without borrowing today's app version.
@@ -379,16 +391,19 @@ impl WebDav {
         c.contains_credentials = Some(parsed.includes_credentials);
         c.size_bytes = Some(parsed.files.iter().map(|f| f.length).sum());
         let complete = match self
-            .snapshot_read(
+            .inspection_request(self.snapshot_read(
                 snapshot_url(&self.base, directory, format::COMPLETE_MARKER).unwrap(),
                 format::MAX_MANIFEST_BYTES,
                 cancel,
-            )
+            ))
             .await
         {
             Ok(v) => v,
             Err(WebDavError::NotFound) => {
                 return failed(c, "incomplete", "缺少 complete.json，上传未完成")
+            }
+            Err(WebDavError::Timeout) => {
+                return failed(c, "unavailable", "读取完成标记超时，请重试")
             }
             Err(_) => return failed(c, "unavailable", "暂不可读取完成标记"),
         };
@@ -397,16 +412,19 @@ impl WebDav {
         }
         for file in &parsed.files {
             let response = match self
-                .request(
+                .inspection_request(self.request(
                     Method::HEAD,
                     snapshot_url(&self.base, directory, &file.path).unwrap(),
                     HeaderMap::new(),
                     Vec::new(),
                     cancel,
-                )
+                ))
                 .await
             {
                 Ok(v) => v,
+                Err(WebDavError::Timeout) => {
+                    return failed(c, "unavailable", "检查必需文件超时，请重试")
+                }
                 Err(_) => return failed(c, "unavailable", "暂不可检查必需文件"),
             };
             if response.status() == StatusCode::NOT_FOUND {
@@ -470,10 +488,8 @@ impl WebDav {
             }))
     }
     async fn checked_card(&self, directory: &str, cancel: &Cancellation) -> SnapshotCard {
-        let budget = (self.timeout / 4)
-            .min(Duration::from_secs(3))
-            .max(Duration::from_millis(10));
-        tokio::time::timeout(budget, async {
+        // Leave time for other entries even if several requests in this card are slow.
+        tokio::time::timeout(self.timeout / 2, async {
             let mut item = self.snapshot_card(directory, cancel).await;
             if item.state == "missing_manifest"
                 && self
@@ -522,10 +538,7 @@ impl WebDav {
             restorable: true,
             source: "legacy".into(),
         };
-        let budget = (self.timeout / 4)
-            .min(Duration::from_secs(3))
-            .max(Duration::from_millis(10));
-        tokio::time::timeout(budget, async {
+        tokio::time::timeout(self.timeout / 4, async {
             let url = match self.published_object(&old.object) {
                 Ok(url) => url,
                 Err(_) => return failed(c.clone(), "unavailable", "旧格式对象路径无效"),

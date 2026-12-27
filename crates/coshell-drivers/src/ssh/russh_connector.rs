@@ -361,6 +361,16 @@ struct RusshConnection {
     _guard: AbortGuard,
 }
 
+// Both close messages go to russh's local event loop. SendError means its
+// receiver is already gone, so there is nothing left to close. Never apply
+// this rule to data writes or command execution.
+fn close_result(result: Result<(), russh::Error>) -> Result<(), SshError> {
+    match result {
+        Ok(()) | Err(russh::Error::SendError) => Ok(()),
+        Err(_) => Err(SshError::Transport),
+    }
+}
+
 impl SshConnection for RusshConnection {
     fn open_sftp<'a>(&'a self) -> SshFuture<'a, Box<dyn super::sftp::Sftp>> {
         Box::pin(async move {
@@ -433,10 +443,11 @@ impl SshConnection for RusshConnection {
     }
     fn close<'a>(&'a self) -> SshFuture<'a, ()> {
         Box::pin(async move {
-            self.session
-                .disconnect(russh::Disconnect::ByApplication, "closed", "")
-                .await
-                .map_err(|_| SshError::Transport)
+            close_result(
+                self.session
+                    .disconnect(russh::Disconnect::ByApplication, "closed", "")
+                    .await,
+            )
         })
     }
 }
@@ -546,7 +557,7 @@ impl TerminalChannel for RusshTerminal {
         Box::pin(async move {
             self.closed.send_replace(true);
             close_once(&self.close_result, || async {
-                self.write.close().await.map_err(|_| SshError::Transport)
+                close_result(self.write.close().await)
             })
             .await
         })

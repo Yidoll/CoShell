@@ -65,11 +65,22 @@ async fn server_with_fault(
                 let method = first.next().unwrap();
                 let path = first.next().unwrap();
                 log.lock().unwrap().push(format!("{method} {path}"));
+                if fault == Some("latency")
+                    && matches!(method, "GET" | "HEAD")
+                    && path != "/backup/latest"
+                {
+                    tokio::time::sleep(Duration::from_millis(1150)).await;
+                }
                 if method == "GET"
                     && fault == Some("slow")
                     && path == "/backup/20261116031819/manifest.json"
                 {
                     tokio::time::sleep(Duration::from_secs(1)).await;
+                }
+                if method == "HEAD" && fault == Some("stalled-package") {
+                    // Withhold the response until the client abandons this request.
+                    let _ = socket.read(&mut buf).await;
+                    return;
                 }
                 if method == "PUT" && fault == Some("upload") && path.ends_with("connections.pkg") {
                     socket.write_all(b"HTTP/1.1 500 Failed\r\nContent-Length: 0\r\nConnection: close\r\n\r\n").await.unwrap();
@@ -506,6 +517,71 @@ async fn invalid_directory_date_is_unknown_and_legacy_directory_is_folded_once()
             .created_at,
         None
     );
+    task.abort();
+}
+
+#[tokio::test]
+async fn healthy_webdav_round_trips_can_together_exceed_three_seconds() {
+    let (url, objects, events, task) = server_with_fault(Some("latency")).await;
+    let client = WebDav::new(&url, "u", "p", Duration::from_secs(30)).unwrap();
+    let a = artifact("a", "2026-11-16T03:18:18Z");
+    {
+        let mut map = objects.lock().unwrap();
+        for directory in ["20261116031818", "20261116031819"] {
+            let base = format!("/backup/{directory}/");
+            map.insert(base.clone(), Vec::new());
+            map.insert(format!("{base}manifest.json"), a.manifest.clone());
+            map.insert(format!("{base}complete.json"), a.complete.clone());
+        }
+        map.insert(
+            "/backup/20261116031818/connections.pkg".into(),
+            a.connections_package.to_vec(),
+        );
+    }
+    let page = client
+        .list_snapshots(None, &Cancellation::new())
+        .await
+        .unwrap();
+    assert_eq!(page.scanned_count, 2);
+    let good = page
+        .snapshots
+        .iter()
+        .find(|c| c.directory == "20261116031818")
+        .unwrap();
+    assert_eq!(good.state, "structurally_complete");
+    assert!(good.restorable);
+    let missing = page
+        .snapshots
+        .iter()
+        .find(|c| c.directory == "20261116031819")
+        .unwrap();
+    assert_eq!(missing.state, "missing_connections");
+    assert!(!missing.restorable);
+    let events = events.lock().unwrap();
+    assert_eq!(events.iter().filter(|e| e.starts_with("HEAD ")).count(), 2);
+    assert!(!events
+        .iter()
+        .any(|e| e.starts_with("GET ") && e.ends_with(".pkg")));
+    task.abort();
+}
+
+#[tokio::test]
+async fn stalled_package_check_preserves_manifest_but_disables_restore() {
+    let (url, _, _, task) = server_with_fault(Some("stalled-package")).await;
+    let cancel = Cancellation::new();
+    let client = WebDav::new(&url, "u", "p", Duration::from_secs(2)).unwrap();
+    let a = artifact("a", "2026-11-16T03:18:18Z");
+    client
+        .publish_snapshot("20261116031818", &a, "op", &cancel)
+        .await
+        .unwrap();
+    let page = client.list_snapshots(None, &cancel).await.unwrap();
+    let card = &page.snapshots[0];
+    assert_eq!(card.state, "unavailable");
+    assert!(!card.restorable);
+    assert!(card.reason.as_deref().unwrap().contains("超时"));
+    assert_eq!(card.app_version.as_deref(), Some("0.1.0"));
+    assert_eq!(card.size_bytes, Some(a.connections_package.len() as u64));
     task.abort();
 }
 

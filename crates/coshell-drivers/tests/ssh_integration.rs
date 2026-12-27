@@ -476,6 +476,9 @@ impl russh::server::Handler for ChannelServer {
             s.eof(id)?;
             return Ok(());
         }
+        if data == b"disconnect" {
+            return Err(russh::Error::Disconnect);
+        }
         s.data(id, data.to_vec())?;
         Ok(())
     }
@@ -632,6 +635,45 @@ async fn close_interrupts_write_waiting_for_remote_window() {
     drop(terminal);
     drop(connection);
     task.abort();
+}
+
+#[tokio::test]
+async fn terminal_and_connection_close_cleanly_after_transport_loss() {
+    use coshell_drivers::ssh::TerminalSize;
+    let (port, _, _, task) = channel_server().await;
+    let verifier = Verifier {
+        decision: HostKeyDecision::AcceptOnce,
+        calls: Arc::new(AtomicUsize::new(0)),
+    };
+    let connection = RusshConnector::default()
+        .connect(
+            request(
+                port,
+                Authentication::Password(Secret::new(b"correct".to_vec())),
+            ),
+            &verifier,
+        )
+        .await
+        .unwrap();
+    let terminal = connection
+        .open_terminal(TerminalSize {
+            columns: 80,
+            rows: 24,
+        })
+        .await
+        .unwrap();
+    assert!(terminal.read().await.unwrap().is_some());
+    terminal.write(b"disconnect").await.unwrap();
+    tokio::time::timeout(Duration::from_secs(2), async {
+        task.await.unwrap();
+        assert_eq!(terminal.read().await.unwrap(), None);
+        assert!(terminal.write(b"late input").await.is_err());
+        terminal.close().await.unwrap();
+        connection.close().await.unwrap();
+        connection.close().await.unwrap();
+    })
+    .await
+    .expect("cleanup stalled after the server disconnected");
 }
 
 #[tokio::test]
